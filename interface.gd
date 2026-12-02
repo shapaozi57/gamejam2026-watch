@@ -2,7 +2,7 @@ extends Control
 
 const Factory = preload("res://factory.gd")
 const CONTROL_TEXT := "WASD 移动    滚轮 缩放    F9 重置缩放    E 交互    R 旋转    Esc 返回"
-const ITEM_ORDER := ["ore", "ingot", "blade", "armor"]
+const Catalog = preload("res://catalog.gd")
 
 var game
 var font := SystemFont.new()
@@ -64,17 +64,14 @@ func _ready() -> void:
 	stack.add_child(actions)
 	button(actions, "B  建造", game.open_build)
 	button(actions, "X  拆除", game.open_remove)
+	button(actions, "U  升级", game.open_upgrade)
 	button(actions, "Tab  背包", game.open_inventory)
+	button(actions, "简报", game.open_briefing)
 	for index in range(9):
-		var bound := index < Factory.KINDS.size()
-		var name_text: String = Factory.DEFINITIONS[Factory.KINDS[index]]["short"] if bound else ""
-		if index == 4:
-			name_text = "运"
-		var slot := button(actions, ("%d  %s" % [index + 1, name_text]).strip_edges(), game.choose_slot.bind(index))
+		var definition: Dictionary = Catalog.BUILDINGS[Catalog.KINDS[index]]
+		var slot := button(actions, "%d  %s" % [index + 1, definition["short"]], game.choose_slot.bind(index))
 		slot.custom_minimum_size.x = 58
-		slot.disabled = not bound
-		if bound:
-			slot.tooltip_text = Factory.DEFINITIONS[Factory.KINDS[index]]["name"]
+		slot.tooltip_text = definition["name"]
 
 	panel = PanelContainer.new()
 	add_child(panel)
@@ -150,20 +147,29 @@ func close_panel() -> void:
 
 func show_categories() -> void:
 	open_panel("建造")
-	button(content, "资源与生产", show_category.bind("资源与生产", ["mine", "furnace", "forge"]))
-	button(content, "物流与仓储", show_category.bind("物流与仓储", ["belt", "warehouse"]))
+	for category in ["采集", "生产", "物流", "仓储"]:
+		button(content, category, show_category.bind(category))
 
-func show_category(category: String, kinds: Array) -> void:
+func show_category(category: String) -> void:
 	open_panel(category)
-	for kind: String in kinds:
-		var definition: Dictionary = Factory.DEFINITIONS[kind]
-		button(content, "%s    %d 铁锭" % [definition["name"], definition["cost"]], game.select_building.bind(kind))
+	for kind: String in Catalog.KINDS:
+		var definition: Dictionary = Catalog.BUILDINGS[kind]
+		if definition["category"] == category:
+			button(content, "%s    %d 废金属锭" % [definition["name"], definition["cost"]], game.select_building.bind(kind))
 	button(content, "返回分类", show_categories)
+
+func show_briefing() -> void:
+	open_panel("守望 · 启动简报")
+	label(content, "生化灾变后，人类大多已变异或接受改造。", 24)
+	label(content, "你是以少女形象行动的最强 AI，使命是保护最后的纯净人类。", 24)
+	label(content, "回收废金属，架起电网，让工厂为防御提供装备。", 24)
+	label(content, "试运行：发电机 → 电塔覆盖 → 采矿、冶炼、锻造 → 装备废料刀。", 22)
+	button(content, "进入废土", game.cancel)
 
 func show_inventory() -> void:
 	open_panel("背包与装备")
 	details = label(content, "", 22)
-	weapon_button = button(content, "装备铁刀", game.toggle_equipment.bind("blade"))
+	weapon_button = button(content, "装备废料刀", game.toggle_equipment.bind("blade"))
 	armor_button = button(content, "装备简易铁甲", game.toggle_equipment.bind("armor"))
 	refresh()
 
@@ -172,34 +178,48 @@ func show_building(target: Factory.Building) -> void:
 	panel_state = target.state
 	details = label(content, "", 22)
 	match target.state:
-		Factory.Building.State.BLUEPRINT:
-			button(content, "投入 1 铁锭", game.factory.supply.bind(target, 1))
-			supply_button = button(content, "补齐材料", game.factory.supply.bind(target, Factory.DEFINITIONS[target.kind]["cost"]))
-			start_button = button(content, "开始建造", game.factory.start.bind(target))
+		Factory.Building.State.BLUEPRINT, Factory.Building.State.UPGRADE_PLAN:
+			var upgrading := target.upgrade_in_progress()
+			button(content, "投入 1 废金属锭", game.factory.supply.bind(target, 1))
+			supply_button = button(content, "补齐材料", game.factory.supply.bind(target, game.factory.project_cost(target)))
+			button(content, "取回 1 废金属锭", game.factory.supply.bind(target, -1))
+			start_button = button(content, "开始升级" if upgrading else "开始建造", game.factory.start.bind(target))
+			button(content, "取消升级" if upgrading else "取消建造", game.abandon_project.bind(target))
+		Factory.Building.State.BUILDING, Factory.Building.State.UPGRADING:
+			button(content, "取消升级" if target.upgrade_in_progress() else "取消建造", game.abandon_project.bind(target))
 		Factory.Building.State.ACTIVE:
-			var recipe: Array = Factory.DEFINITIONS[target.kind]["recipe"]
+			var recipe: Array = target.data().get("recipe", [])
 			if target.kind == "warehouse":
-				for item: String in ITEM_ORDER:
-					add_transfer_row(target, item, true, true)
+				for item: String in Catalog.ITEMS:
+					add_transfer_row(target, item, true, false)
 			elif not recipe.is_empty():
 				if not recipe[0].is_empty():
-					add_transfer_row(target, recipe[0], false, true)
-				add_transfer_row(target, recipe[2], true, false)
+					add_transfer_row(target, recipe[0], true, true)
+				add_transfer_row(target, recipe[2], false, false)
+			if target.kind != "warehouse":
+				button(content, "关闭模块" if target.enabled else "开启模块", toggle_module.bind(target))
+			if Catalog.UPGRADES.has(target.kind):
+				var upgrade: Dictionary = Catalog.UPGRADES[target.kind]
+				button(content, "%s · %d 废金属锭 · %d 秒" % [
+					Catalog.BUILDINGS[upgrade["target"]]["name"], upgrade["cost"], upgrade["time"]
+				], game.upgrade_managed.bind(target))
 	refresh()
 
-func add_transfer_row(target: Factory.Building, item: String, take: bool, put: bool) -> void:
+func toggle_module(target: Factory.Building) -> void:
+	game.factory.toggle_module(target)
+	show_building(target)
+
+func add_transfer_row(target: Factory.Building, item: String, put: bool, from_input: bool) -> void:
 	var row := HBoxContainer.new()
 	content.add_child(row)
-	var item_label := label(row, Factory.ITEMS[item], 22)
+	var item_label := label(row, Catalog.item_name(item), 22)
 	item_label.size_flags_horizontal = SIZE_EXPAND_FILL
-	var take_button: Button
+	var take_button := button(row, "取 1", game.factory.transfer.bind(target, item, false, 1, from_input))
 	var put_button: Button
-	if take:
-		take_button = button(row, "取 1", game.factory.transfer.bind(target, item, false, 1))
 	if put:
-		var amount := 1 if target.kind != "forge" else 5
+		var amount := 5 if target.kind == "forge" else 1
 		put_button = button(row, "存 %d" % amount, game.factory.transfer.bind(target, item, true, amount))
-	transfer_rows.append({"item": item, "label": item_label, "take": take_button, "put": put_button})
+	transfer_rows.append({"item": item, "label": item_label, "take": take_button, "put": put_button, "input": from_input})
 
 func blocks_world(point: Vector2) -> bool:
 	return top.get_global_rect().has_point(point) or toolbar.get_global_rect().has_point(point) or (
@@ -207,26 +227,36 @@ func blocks_world(point: Vector2) -> bool:
 	)
 
 func refresh() -> void:
-	hud.text = "生命 %d / 100    ⛨ %d\n%s    ·    %s" % [
-		game.player_hp, 5 if game.armor else 0, "铁刀" if game.weapon else "空手",
-		game.MODE_NAMES[game.mode]
+	hud.text = "守望 AI    生命 %d / 100    ⛨ %d\n%s    ·    %s" % [
+		game.player_hp, Catalog.ITEMS["armor"]["armor"] if game.armor else 0,
+		Catalog.item_name("blade") if game.weapon else "空手", game.MODE_NAMES[game.mode]
 	]
 	health.value = game.player_hp
 	if game.player_hp <= 0:
-		hint.text = "主角倒下了 · 按 Enter 重新开始"
+		hint.text = "守望 AI 已停机 · 按 Enter 重新开始"
 	elif game.notice_time > 0.0:
 		hint.text = game.notice
 	elif not game.selected.is_empty():
-		hint.text = "%s  ·  左键放置蓝图    R 旋转    E 投料    Esc 返回" % Factory.DEFINITIONS[game.selected]["name"]
+		hint.text = "%s · 左键放置或拖建    R 旋转" % Catalog.BUILDINGS[game.selected]["name"]
+		if game.selected == "turn":
+			hint.text += "    F 切换左右转"
 	elif game.mode == game.Mode.REMOVE:
 		hint.text = "左键拆除并返还物资    Esc 返回"
+	elif game.mode == game.Mode.UPGRADE:
+		hint.text = "左键单击或拖动升级冶铁炉    Esc 返回"
 	else:
 		hint.text = CONTROL_TEXT
 
 	var hovered: Factory.Building = game.hover_target
-	inspection.visible = hovered != null and game.hover_time >= 1.0
-	if inspection.visible:
+	var resource: Vector2i = game.hover_resource
+	inspection.visible = (hovered != null or resource.x >= 0) and game.hover_time >= 1.0
+	if inspection.visible and hovered != null:
 		inspection.text = "%s  ·  %s" % [hovered.name_text(), state_text(hovered)]
+		if game.mode == game.Mode.UPGRADE and Catalog.UPGRADES.has(hovered.kind):
+			inspection.text += "  ·  %d 废金属锭" % Catalog.UPGRADES[hovered.kind]["cost"]
+		inspection.reset_size()
+	elif inspection.visible:
+		inspection.text = "%s  ·  储量 %d" % [Catalog.RESOURCE["name"], game.factory.ore.get(resource, 0)]
 		inspection.reset_size()
 
 	if details != null:
@@ -236,11 +266,14 @@ func refresh() -> void:
 func refresh_panel() -> void:
 	var target: Factory.Building = game.managed
 	if target == null:
-		var inventory := PackedStringArray()
-		for item: String in ITEM_ORDER:
-			inventory.append("%s  ×%d" % [Factory.ITEMS[item], game.factory.backpack.get(item, 0)])
+		var inventory := PackedStringArray(["容量  %d / %d" % [
+			Factory.count_items(game.factory.backpack), game.factory.backpack_capacity
+		]])
+		for item: String in Catalog.ITEMS:
+			var config: Dictionary = Catalog.ITEMS[item]
+			inventory.append("%s  %s  ×%d" % [config["icon"], config["name"], game.factory.backpack.get(item, 0)])
 		details.text = "\n".join(inventory)
-		weapon_button.text = "卸下铁刀" if game.weapon else "装备铁刀"
+		weapon_button.text = "卸下废料刀" if game.weapon else "装备废料刀"
 		weapon_button.disabled = not game.weapon and game.factory.backpack.get("blade", 0) == 0
 		armor_button.text = "卸下简易铁甲" if game.armor else "装备简易铁甲"
 		armor_button.disabled = not game.armor and game.factory.backpack.get("armor", 0) == 0
@@ -248,41 +281,63 @@ func refresh_panel() -> void:
 	if target.state != panel_state:
 		return
 	match target.state:
-		Factory.Building.State.BLUEPRINT:
-			var cost: int = Factory.DEFINITIONS[target.kind]["cost"]
+		Factory.Building.State.BLUEPRINT, Factory.Building.State.UPGRADE_PLAN:
+			var cost: int = game.factory.project_cost(target)
 			var available: int = game.factory.backpack.get("ingot", 0)
-			details.text = "已投入 %d / %d 铁锭    背包 %d" % [target.materials, cost, available]
+			details.text = "%s    背包 %d 废金属锭" % [state_text(target), available]
 			supply_button.disabled = target.materials == cost or available == 0
 			start_button.disabled = target.materials < cost
-		Factory.Building.State.BUILDING:
-			details.text = "建造中    剩余 %.1f 秒" % maxf(target.construction_left, 0.0)
-		Factory.Building.State.ACTIVE:
+		Factory.Building.State.BUILDING, Factory.Building.State.UPGRADING:
 			details.text = state_text(target)
+		Factory.Building.State.ACTIVE:
+			var config := target.data()
+			details.text = "%s\n等级 %d    耐久 %d / %d    护甲 %d" % [
+				state_text(target), config.get("level", 1), target.hp, config.get("hp", 200), config.get("armor", 0)]
+			if config.has("input"):
+				details.text += "\n输入 %d / %d（预留 %d）" % [
+					Factory.count_items(target.input), config["input"], Factory.count_items(game.factory.pending_materials(target))]
+			if config.has("output"):
+				details.text += "\n输出 %d / %d（预留 %d）" % [
+					Factory.count_items(target.output), config["output"], int(target.cycle_left > 0.0)]
 			for row: Dictionary in transfer_rows:
 				var item: String = row["item"]
-				var count: int = target.storage.count(item) if target.kind == "warehouse" else target.output.get(item, target.input.get(item, 0))
+				var inventory := target.input if row["input"] else target.output
+				var count: int = target.storage.count(item) if config.has("storage") else inventory.get(item, 0)
 				var backpack: int = game.factory.backpack.get(item, 0)
-				row["label"].text = "%s  %d  ·  背包 %d" % [Factory.ITEMS[item], count, backpack]
-				if row["take"] != null:
-					row["take"].disabled = count <= 0
+				row["label"].text = "%s %s  %d  ·  背包 %d" % [Catalog.ITEMS[item]["icon"], Catalog.item_name(item), count, backpack]
+				row["take"].disabled = count <= 0 or game.factory.backpack_free() == 0
 				if row["put"] != null:
-					var full := target.storage.size() >= 1000 if target.kind == "warehouse" else count >= 100
+					var full: bool = target.storage.size() >= int(config["storage"]) if config.has("storage") else game.factory.input_free(target) <= 0
 					row["put"].disabled = backpack <= 0 or full
 
 func state_text(target: Factory.Building) -> String:
 	match target.state:
-		Factory.Building.State.BLUEPRINT:
-			return "蓝图"
+		Factory.Building.State.BLUEPRINT, Factory.Building.State.UPGRADE_PLAN:
+			var title := "待建造" if target.upgrade_target.is_empty() else "待升级 " + String(Catalog.BUILDINGS[target.upgrade_target]["name"])
+			return "%s · 已投入 %d / %d" % [title, target.materials, game.factory.project_cost(target)]
 		Factory.Building.State.BUILDING:
-			return "建造中"
-	if target.kind == "belt":
-		var direction: String = ["东", "南", "西", "北"][target.rotation]
-		return "%s向 · %s" % [direction, Factory.ITEMS.get(target.cargo, "空")]
-	if target.kind == "warehouse":
-		return "库存 %d / 1000" % target.storage.size()
-	if target.cycle_left > 0.0:
+			return "建造中 · 剩余 %.1f 秒" % target.construction_left
+		Factory.Building.State.UPGRADING:
+			return "升级中 · 剩余 %.1f 秒" % target.construction_left
+	var config := target.data()
+	if not target.enabled:
+		return "模块已关闭"
+	if target.is_logistics():
+		if target.cargo.is_empty():
+			return "运输 0 / %d" % Catalog.TRANSPORT_CAPACITY
+		return "运输 1 / %d · %s" % [Catalog.TRANSPORT_CAPACITY, Catalog.item_name(target.cargo)]
+	if config.has("storage"):
+		return "库存 %d / %d" % [target.storage.size(), config["storage"]]
+	if target.kind == "tower":
+		return "已启用 · 供电半径 %d 格" % config["radius"]
+	if config.has("charge"):
+		return "储电 %d / %d E · %s" % [target.charge, config["charge"], "已接入" if target.grid_id else "未接入"]
+	if config.has("generation"):
+		return "发电能力 %d E/s · %s" % [config["generation"], "已接入" if target.grid_id else "未接入"]
+	if game.factory.ready_to_produce(target):
+		if not target.powered:
+			return "缺电 · 需要 %d E/s" % config["power"]
 		return "生产中 · %.1f 秒" % target.cycle_left
-	var recipe: Array = Factory.DEFINITIONS[target.kind]["recipe"]
-	if int(target.output.get(recipe[2], 0)) >= int(recipe[3]):
+	if Factory.count_items(target.output) >= int(config["output"]):
 		return "输出已满"
-	return "矿脉耗尽" if target.kind == "mine" else "等待原料"
+	return "废金属堆已耗尽" if target.kind == "mine" else "等待原料"

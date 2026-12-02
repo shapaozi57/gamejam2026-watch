@@ -1,0 +1,149 @@
+extends SceneTree
+
+const Factory = preload("res://factory.gd")
+var failures := 0
+
+func _initialize() -> void:
+	call_deferred("run")
+
+func check(ok: bool, message: String) -> void:
+	if not ok:
+		failures += 1
+		push_error(message)
+
+func place(factory: Factory, kind: String, x: int, y: int, rotation := 0, flip := false) -> Factory.Building:
+	var size: Vector2i = Factory.Catalog.BUILDINGS[kind]["size"]
+	var area := Rect2i(Vector2i(x, y), size)
+	return factory.place(kind, area, rotation, Factory.world_rect(area).get_center(), [], flip)
+
+func run() -> void:
+	var game = load("res://main.tscn").instantiate()
+	root.add_child(game)
+	game.set_physics_process(false)
+	check(game.mode == game.Mode.BRIEFING and game.ui.panel.visible, "Opening briefing is visible")
+	game.cancel()
+	var f: Factory = game.factory
+	# The initial 200 ingots fund the entire first line.
+	var mine := place(f, "mine", 11, 8)
+	var a := place(f, "belt", 13, 8)
+	var furnace := place(f, "furnace", 14, 8)
+	var b := place(f, "belt", 16, 8)
+	var forge := place(f, "forge", 17, 8)
+	var c := place(f, "belt", 19, 8)
+	var warehouse := place(f, "warehouse", 20, 8)
+	var generator := place(f, "generator", 15, 11)
+	var tower := place(f, "tower", 15, 10)
+	var battery := place(f, "battery", 18, 11)
+	if [mine, a, furnace, b, forge, c, warehouse, generator, tower, battery].has(null):
+		check(false, "Layout legal")
+		quit(failures)
+		return
+	check(f.backpack["ingot"] == 112 and generator.state == Factory.Building.State.BUILDING, "Direct build cost and timer")
+	f.advance(65.0)
+	check(warehouse.storage.count("blade") >= 3, "Powered mine to warehouse end to end")
+	check(battery.charge > 0 and battery.charge <= 300, "Surplus charged battery")
+	var starting_charge := battery.charge
+	f.toggle_module(generator)
+	f.advance(2.0)
+	check(battery.charge < starting_charge, "Battery supplies power")
+	f.toggle_module(tower)
+	var ore_count: int = f.ore[Vector2i(11, 8)]
+	f.advance(3.0)
+	check(mine.grid_id == 0 and f.ore[Vector2i(11, 8)] == ore_count, "Tower shutdown immediately disconnects")
+	f.toggle_module(tower)
+	f.toggle_module(generator)
+	f.advance(3.0)
+	check(f.ore[Vector2i(11, 8)] < ore_count, "Restored power resumes production")
+	f.transfer(warehouse, "blade", false, 1)
+	game.toggle_equipment("blade")
+	game.player = game.enemy - Vector2(80, 0)
+	for index in 3:
+		game.attack(game.enemy)
+		game.attack_delay = 0.0
+	check(game.enemy_hp == 0, "Equip and use produced blade")
+	furnace.hp = 150
+	var stock := Factory.count_items(furnace.input) + Factory.count_items(f.pending_materials(furnace))
+	check(f.request_upgrade(furnace, furnace.center_point()), "Begin upgrade")
+	check(furnace.state == Factory.Building.State.UPGRADING and Factory.count_items(furnace.input) == stock, "Return work in progress")
+	f.transfer(furnace, "ore", false, 1, true)
+	check(Factory.count_items(furnace.input) == stock, "Upgrade inventory frozen")
+	f.advance(5)
+	check(furnace.kind == "advanced_furnace" and furnace.hp == 350 and furnace.data()["armor"] == 5, "Upgrade replaces stats")
+
+	var limit := Factory.new()
+	limit.backpack = {"ingot": 3}
+	var pending := place(limit, "furnace", 5, 5)
+	check(pending.state == Factory.Building.State.BLUEPRINT and limit.backpack["ingot"] == 3, "Shortage creates free blueprint")
+	limit.supply(pending, 2)
+	limit.backpack_capacity = 1
+	check(not limit.remove(pending, pending.center_point()) and pending.materials == 2, "Full backpack refuses atomically")
+	limit.backpack_capacity = 500
+	check(limit.remove(pending, pending.center_point()) and limit.backpack["ingot"] == 3, "Blueprint refund")
+	limit.backpack["ingot"] = 12
+	var upgrade_plan := place(limit, "furnace", 5, 5)
+	check(limit.request_upgrade(upgrade_plan, upgrade_plan.center_point()) and upgrade_plan.state == Factory.Building.State.UPGRADE_PLAN, "Shortage enters upgrade blueprint")
+	limit.supply(upgrade_plan, 2)
+	check(limit.cancel_upgrade(upgrade_plan) and limit.backpack["ingot"] == 2 and upgrade_plan.state == Factory.Building.State.ACTIVE, "Cancel returns only upgrade inputs")
+
+	var belts := Factory.new()
+	var split := place(belts, "split", 20, 20)
+	var east := place(belts, "belt", 21, 20)
+	var south := place(belts, "belt", 20, 21, 1)
+	split.cargo = "ore"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	split.cargo = "blade"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	check(east.cargo == "ore" and south.cargo == "blade", "Split alternates and falls back")
+	split.cargo = "ingot"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	check(split.cargo == "ingot", "Both branches blocked retain item")
+	var merge := place(belts, "merge", 25, 25)
+	var west := place(belts, "belt", 24, 25)
+	var north := place(belts, "belt", 25, 24, 1)
+	var output := place(belts, "belt", 26, 25)
+	west.cargo = "ore"
+	north.cargo = "blade"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	check(merge.cargo == "ore" and north.cargo == "blade", "Merge initial priority")
+	west.cargo = "ingot"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	check(merge.cargo == "blade" and output.cargo == "ore", "Merge alternation with synchronous movement")
+	var turn := place(belts, "turn", 30, 30, 0, true)
+	var up := place(belts, "belt", 30, 29, 3)
+	turn.cargo = "armor"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	check(up.cargo == "armor", "Mirrored turn")
+	game.player = Factory.center(Vector2i(40, 40))
+	game.choose_slot(4)
+	game.dragging = true
+	game.drag_point = Factory.center(Vector2i(39, 42))
+	game.world_click(game.drag_point)
+	game.continue_drag(Factory.center(Vector2i(43, 42)))
+	for x in range(39, 44):
+		check(f.occupied.has(Vector2i(x, 42)), "Drag fills every cell")
+	var nets := Factory.new()
+	var left := place(nets, "tower", 5, 24)
+	var right := place(nets, "tower", 23, 24)
+	var shared := place(nets, "battery", 13, 24)
+	var source := place(nets, "generator", 4, 26)
+	nets.advance(5.0)
+	check(left.grid_id != right.grid_id, "Battery does not relay between independent grids")
+	var first_binding := shared.tower_id
+	nets.power.rebuild(nets.buildings, Factory.CELL)
+	check(shared.tower_id == first_binding, "Existing coverage is sticky")
+	var bridge := place(nets, "tower", 14, 23)
+	nets.advance(2.0)
+	check(bridge.grid_id == left.grid_id and left.grid_id == right.grid_id and shared.charge > 0, "Tower bridge joins networks")
+	nets.toggle_module(bridge)
+	check(left.grid_id != right.grid_id and shared.grid_id != 0, "Tower shutdown splits the grid without double coverage")
+
+	var fifo := Factory.new()
+	var depot := place(fifo, "warehouse", 35, 35)
+	var out := place(fifo, "belt", 37, 35)
+	depot.storage.append_array(["armor", "ingot", "armor", "blade"])
+	fifo.transfer(depot, "armor", false, 1)
+	fifo.logistics.step(fifo.buildings, fifo.occupied, fifo)
+	check(out.cargo == "ingot" and depot.storage == ["armor", "blade"], "Manual extraction and FIFO shipment keep order")
+	check(fifo.backpack.get("armor", 0) == 2, "FIFO transfer preserves quantities")
+	print("03 system checks, failures: ", failures)
+	quit(failures)

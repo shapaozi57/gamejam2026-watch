@@ -1,6 +1,7 @@
 extends Node2D
 
 const Factory = preload("res://factory.gd")
+const Catalog = preload("res://catalog.gd")
 const Interface = preload("res://interface.gd")
 const CELL := Factory.CELL
 const WORLD := Vector2(Factory.MAP_SIZE) * CELL
@@ -9,9 +10,9 @@ const DEFAULT_ZOOM := 1.0
 const MIN_ZOOM := 0.75
 const MAX_ZOOM := 2.0
 const ZOOM_STEP := 1.10
-const MODE_NAMES := ["常规", "建造", "拆除", "管理"]
+const MODE_NAMES := ["常规", "建造", "拆除", "管理", "升级", "简报"]
 
-enum Mode { NORMAL, BUILD, REMOVE, MANAGE }
+enum Mode { NORMAL, BUILD, REMOVE, MANAGE, UPGRADE, BRIEFING }
 
 var factory := Factory.new()
 var ui: Interface
@@ -37,8 +38,13 @@ var aim := Vector2.RIGHT
 var mode := Mode.NORMAL
 var selected := ""
 var build_rotation := 0
+var mirrored := false
+var dragging := false
+var drag_point := Vector2.ZERO
+var visited: Dictionary = {}
 var managed: Factory.Building
 var hover_target: Factory.Building
+var hover_resource := Vector2i(-1, -1)
 var hover_time := 0.0
 var notice := ""
 var notice_time := 0.0
@@ -53,6 +59,7 @@ func _ready() -> void:
 	ui.game = self
 	overlay.add_child(ui)
 	update_camera()
+	open_briefing()
 	ui.refresh()
 
 func _physics_process(delta: float) -> void:
@@ -89,14 +96,21 @@ func _process(delta: float) -> void:
 	visible_enemy = previous_enemy.lerp(enemy, fraction)
 	update_camera()
 	var mouse_world := get_global_mouse_position()
+	if dragging and not ui.blocks_world(get_viewport().get_mouse_position()):
+		continue_drag(mouse_world)
 	var cursor := mouse_world - visible_player
 	if cursor.length_squared() > 1.0:
 		aim = cursor.normalized()
 	var target := factory.building_at(mouse_world)
+	var resource := Factory.cell_at(mouse_world)
 	if ui.blocks_world(get_viewport().get_mouse_position()):
 		target = null
-	if target != hover_target:
+		resource = Vector2i(-1, -1)
+	if target != null or not factory.ore.has(resource):
+		resource = Vector2i(-1, -1)
+	if target != hover_target or resource != hover_resource:
 		hover_target = target
+		hover_resource = resource
 		hover_time = 0.0
 	else:
 		hover_time += delta
@@ -116,7 +130,7 @@ func move_unit(at: Vector2, offset: Vector2, other: Vector2, check_other: bool) 
 		for y in range(first.y, last.y + 1):
 			for x in range(first.x, last.x + 1):
 				var building: Factory.Building = factory.occupied.get(Vector2i(x, y))
-				if building != null and building.kind != "belt" and Factory.distance_to(building.area, candidate) < RADIUS:
+				if building != null and not building.is_logistics() and Factory.distance_to(building.area, candidate) < RADIUS:
 					blocked = true
 		if not blocked:
 			next = candidate
@@ -144,6 +158,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		match event.physical_keycode:
 			KEY_B: open_build()
 			KEY_X: open_remove()
+			KEY_U: open_upgrade()
 			KEY_TAB: open_inventory()
 			KEY_ESCAPE: cancel()
 			KEY_E: interact(get_global_mouse_position())
@@ -153,6 +168,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R:
 				if mode == Mode.BUILD and not selected.is_empty():
 					build_rotation = (build_rotation + 1) % 4
+			KEY_F:
+				if mode == Mode.BUILD and selected == "turn":
+					mirrored = not mirrored
 			_:
 				if event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_9:
 					choose_slot(event.physical_keycode - KEY_1)
@@ -163,11 +181,47 @@ func _unhandled_input(event: InputEvent) -> void:
 					var steps: float = event.factor if event.factor > 0.0 else 1.0
 					scroll_zoom(steps if event.button_index == MOUSE_BUTTON_WHEEL_UP else -steps)
 			MOUSE_BUTTON_RIGHT:
-				if mode == Mode.BUILD or mode == Mode.REMOVE:
+				if mode in [Mode.BUILD, Mode.REMOVE, Mode.UPGRADE]:
 					cancel()
-			MOUSE_BUTTON_LEFT: world_click(get_global_mouse_position())
+			MOUSE_BUTTON_LEFT:
+				var point := get_global_mouse_position()
+				if mode in [Mode.BUILD, Mode.UPGRADE] and not ui.blocks_world(event.position):
+					dragging = true
+					drag_point = point
+					visited.clear()
+				world_click(point)
 
-func world_click(point: Vector2) -> void:
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		dragging = false
+		visited.clear()
+	elif dragging and event is InputEventMouseMotion and ui.blocks_world(event.position):
+		drag_point = get_global_mouse_position()
+
+func continue_drag(point: Vector2) -> void:
+	var shift := Vector2.ZERO
+	if mode == Mode.BUILD and not selected.is_empty():
+		var footprint_size := Factory.footprint(selected, point, build_rotation).size
+		shift = (Vector2(footprint_size) - Vector2.ONE) * 0.5
+	var start := drag_point / CELL - shift
+	var finish := point / CELL - shift
+	var cell := Vector2i(start.floor())
+	var end := Vector2i(finish.floor())
+	var travel := finish - start
+	var step := Vector2i(travel.sign())
+	var tx := (float(cell.x + int(step.x > 0)) - start.x) / travel.x if step.x != 0 else INF
+	var ty := (float(cell.y + int(step.y > 0)) - start.y) / travel.y if step.y != 0 else INF
+	while cell != end:
+		if cell.x != end.x and (cell.y == end.y or tx < ty):
+			cell.x += step.x
+			tx += 1.0 / absf(travel.x)
+		else:
+			cell.y += step.y
+			ty += 1.0 / absf(travel.y)
+		world_click((Vector2(cell) + shift + Vector2(0.5, 0.5)) * CELL, true)
+	drag_point = point
+
+func world_click(point: Vector2, continuous := false) -> void:
 	match mode:
 		Mode.NORMAL:
 			attack(point)
@@ -175,16 +229,29 @@ func world_click(point: Vector2) -> void:
 			if selected.is_empty():
 				return
 			var area := Factory.footprint(selected, point, build_rotation)
+			if dragging:
+				if visited.has(area.position):
+					return
+				visited[area.position] = true
 			var reason := factory.invalid_reason(selected, area, player, actors())
 			if reason.is_empty():
-				factory.place(selected, area, build_rotation, player, actors())
-			else:
+				factory.place(selected, area, build_rotation, player, actors(), mirrored)
+			elif not continuous:
 				show_notice(reason)
+		Mode.UPGRADE:
+			var target := factory.building_at(point)
+			if target == null or (dragging and visited.has(target)):
+				return
+			if dragging:
+				visited[target] = true
+			if not factory.request_upgrade(target, player) and not continuous:
+				show_notice("此建筑当前不可升级，或已超出范围")
 		Mode.REMOVE:
 			var target := factory.building_at(point)
 			if target != null:
 				if Factory.distance_to(target.area, player) <= 5 * CELL:
-					factory.remove(target, player)
+					if not factory.remove(target, player):
+						show_notice("背包容量不足，无法完整返还物资")
 				else:
 					show_notice("超出拆除范围")
 
@@ -199,6 +266,9 @@ func set_mode(next: int) -> void:
 	selected = ""
 	managed = null
 	build_rotation = 0
+	mirrored = false
+	dragging = false
+	visited.clear()
 	ui.close_panel()
 
 func open_build() -> void:
@@ -210,6 +280,26 @@ func open_remove() -> void:
 	if player_hp > 0 and mode != Mode.REMOVE:
 		set_mode(Mode.REMOVE)
 
+func open_upgrade() -> void:
+	if player_hp > 0 and mode != Mode.UPGRADE:
+		set_mode(Mode.UPGRADE)
+
+func open_briefing() -> void:
+	if player_hp > 0:
+		set_mode(Mode.BRIEFING)
+		ui.show_briefing()
+
+func abandon_project(target: Factory.Building) -> void:
+	if Factory.distance_to(target.area, player) > 3 * CELL:
+		return
+	var success := factory.cancel_upgrade(target) if target.upgrade_in_progress() else factory.remove(target, player)
+	if not success:
+		show_notice("背包容量不足，无法完整返还物资")
+
+func upgrade_managed(target: Factory.Building) -> void:
+	if not factory.request_upgrade(target, player):
+		show_notice("此建筑当前不可升级，或已超出范围")
+
 func open_inventory() -> void:
 	if player_hp <= 0 or (mode == Mode.MANAGE and managed == null):
 		return
@@ -217,8 +307,8 @@ func open_inventory() -> void:
 	ui.show_inventory()
 
 func choose_slot(index: int) -> void:
-	if index < Factory.KINDS.size():
-		select_building(Factory.KINDS[index])
+	if index >= 0 and index < mini(9, Catalog.KINDS.size()):
+		select_building(Catalog.KINDS[index])
 
 func select_building(kind: String) -> void:
 	if player_hp > 0:
@@ -226,7 +316,7 @@ func select_building(kind: String) -> void:
 		selected = kind
 
 func can_manage(target: Factory.Building) -> bool:
-	return target != null and (target.kind != "belt" or target.state != Factory.Building.State.ACTIVE)
+	return target != null
 
 func interact(point: Vector2) -> void:
 	var target := factory.building_at(point)
@@ -252,6 +342,9 @@ func toggle_equipment(item: String) -> void:
 	var equipped := weapon if item == "blade" else armor
 	if not equipped and int(factory.backpack.get(item, 0)) == 0:
 		return
+	if equipped and factory.backpack_free() == 0:
+		show_notice("背包已满")
+		return
 	Factory.add(factory.backpack, item, 1 if equipped else -1)
 	if item == "blade":
 		weapon = not equipped
@@ -263,19 +356,20 @@ func attack(point: Vector2) -> void:
 	if attack_delay > 0.0:
 		return
 	if not weapon:
-		show_notice("先从背包装备铁刀")
+		show_notice("先从背包装备废料刀")
 		return
 	var direction := player.direction_to(point)
 	swing_direction = aim if direction.is_zero_approx() else direction
-	attack_delay = 0.5
+	var blade: Dictionary = Catalog.ITEMS["blade"]
+	attack_delay = blade["interval"]
 	swing = 0.17
-	if enemy_hp > 0 and player.distance_to(enemy) <= CELL * 1.5:
+	if enemy_hp > 0 and player.distance_to(enemy) <= CELL * float(blade["range"]):
 		if swing_direction.dot(player.direction_to(enemy)) >= 0.65:
-			enemy_hp = maxi(0, enemy_hp - 20)
+			enemy_hp = maxi(0, enemy_hp - int(blade["damage"]))
 			enemy_flash = 0.16
 			enemy_alert = true
 			if enemy_hp == 0:
-				show_notice("试战完成 · 近战敌兵已击败")
+				show_notice("试战完成 · 测试变异体已击败")
 
 func update_enemy(delta: float) -> void:
 	var distance := enemy.distance_to(player)
@@ -286,7 +380,7 @@ func update_enemy(delta: float) -> void:
 		enemy = move_unit(enemy, enemy.direction_to(player) * 2.0 * CELL * delta, player, true)
 	if distance <= CELL and enemy_delay <= 0.0:
 		enemy_delay = 1.0
-		player_hp = maxi(0, player_hp - (5 if armor else 10))
+		player_hp = maxi(0, player_hp - Factory.damage_after_armor(10, Catalog.ITEMS["armor"]["armor"] if armor else 0))
 		player_flash = 0.18
 		if player_hp == 0:
 			set_mode(Mode.NORMAL)
@@ -305,9 +399,10 @@ func _draw() -> void:
 		var box := Factory.world_rect(Rect2i(cell, Vector2i.ONE)).grow(-3)
 		draw_rect(box, tone)
 		draw_circle(box.get_center(), 11, tone.lightened(0.25))
+	draw_power_grid()
 	for building in factory.buildings:
 		draw_building(building)
-	if mode == Mode.BUILD or mode == Mode.REMOVE:
+	if mode in [Mode.BUILD, Mode.REMOVE, Mode.UPGRADE]:
 		draw_arc(visible_player, CELL * 5, 0.0, TAU, 100, Color("#8db1a9a0"), 2.0, true)
 		if not ui.blocks_world(get_viewport().get_mouse_position()):
 			draw_target(get_global_mouse_position())
@@ -319,32 +414,49 @@ func _draw() -> void:
 
 func draw_building(building: Factory.Building) -> void:
 	var box := Factory.world_rect(building.area).grow(-2)
-	var definition: Dictionary = Factory.DEFINITIONS[building.kind]
+	var definition := building.data()
 	var tint: Color = definition["color"]
-	if building.state != Factory.Building.State.ACTIVE:
+	if building.state == Factory.Building.State.BLUEPRINT or not building.enabled:
 		tint = tint.darkened(0.35)
 	draw_rect(box, tint)
 	draw_rect(box, tint.lightened(0.25), false, 2.0)
-	if building.kind == "belt":
-		draw_arrow(box.get_center(), Vector2(building.direction()), Color("#f5e5b6"), 16.0)
-		if not building.cargo.is_empty():
-			var cargo_color: Color = {"ore": Color("#e79e67"), "ingot": Color("#d6ebee"), "blade": Color("#fff09e"), "armor": Color("#c5a1d5")}[building.cargo]
-			draw_circle(box.get_center() + Vector2(0, -14), 8.0, cargo_color)
-	else:
-		var label: String = definition["short"]
-		draw_string(ui.font, box.get_center() + Vector2(-15, 10), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color("#fff4d9"))
-		draw_ports(building)
-	if building.state != Factory.Building.State.ACTIVE:
-		draw_rect(box, Color("#92c4f8"), false, 3)
-		draw_circle(box.position + Vector2(10, 10), 4, Color("#b9e2ff"))
+	var name_tag: String = definition["short"]
+	var font_size := 18 if building.is_logistics() else 28
+	draw_string(ui.font, box.get_center() + Vector2(-font_size * 0.5, font_size * 0.25), name_tag,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("#fff4d9"))
+	draw_ports(building)
+	if not building.cargo.is_empty():
+		draw_circle(box.position + Vector2(9, 9), 5, Catalog.ITEMS[building.cargo]["color"])
+	match building.state:
+		Factory.Building.State.BLUEPRINT:
+			draw_rect(box, Color("#92c4f8"), false, 3)
+		Factory.Building.State.UPGRADE_PLAN:
+			draw_rect(box, Color("#c8a0ff"), false, 3)
+		Factory.Building.State.BUILDING, Factory.Building.State.UPGRADING:
+			draw_rect(box, Color("#f1ba69"), false, 3)
+			draw_line(box.position, box.end, Color("#f1ba69"), 3)
+		Factory.Building.State.ACTIVE:
+			if definition.has("power"):
+				draw_circle(box.position + Vector2(10, 10), 5, Color("#8de0c6") if building.powered else Color("#e88774"))
 
 func draw_ports(building: Factory.Building) -> void:
-	if building.kind == "belt":
-		return
-	var direction := Vector2(building.direction())
-	draw_arrow(Factory.center(building.port(false)) + direction * 26, direction, Color("#efc76b"), 11)
-	if building.kind != "mine":
-		draw_arrow(Factory.center(building.port(true)) - direction * 26, direction, Color("#8de0c6"), 11)
+	for incoming: bool in [true, false]:
+		for port in building.ports(incoming):
+			var outward := Vector2(port.z, port.w)
+			var at := Factory.center(Vector2i(port.x, port.y)) + outward * 23.0
+			draw_arrow(at, -outward if incoming else outward, Color("#8de0c6") if incoming else Color("#efc76b"), 8)
+
+func draw_power_grid() -> void:
+	var towers := factory.power.towers
+	for link in factory.power.links:
+		draw_line(towers[link.x].center_point(), towers[link.y].center_point(), Color("#8de0c685"), 2, true)
+	var cursor := get_global_mouse_position()
+	var tower := factory.building_at(cursor)
+	if tower != null and tower.kind == "tower" and tower.is_running():
+		draw_arc(tower.center_point(), float(tower.data()["radius"]) * CELL, 0, TAU, 96, Color("#8de0c699"), 2, true)
+	if mode == Mode.BUILD and selected == "tower" and not ui.blocks_world(get_viewport().get_mouse_position()):
+		var preview := Factory.Building.new(selected, Factory.footprint(selected, cursor, build_rotation), build_rotation)
+		draw_arc(preview.center_point(), float(preview.data()["radius"]) * CELL, 0, TAU, 96, Color("#8de0c699"), 2, true)
 
 func draw_arrow(at: Vector2, direction: Vector2, color: Color, size: float) -> void:
 	var tip := at + direction * size
@@ -371,12 +483,12 @@ func draw_target(point: Vector2) -> void:
 		var box := Factory.world_rect(area).grow(-1)
 		draw_rect(box, Color(tint, 0.28))
 		draw_rect(box, tint, false, 3)
-		var preview := Factory.Building.new(selected, area, build_rotation)
-		if selected == "belt":
-			draw_arrow(box.get_center(), Vector2(preview.direction()), tint, 16.0)
-		else:
-			draw_ports(preview)
-	elif mode == Mode.REMOVE:
+		var preview := Factory.Building.new(selected, area, build_rotation, mirrored)
+		draw_ports(preview)
+	elif mode in [Mode.REMOVE, Mode.UPGRADE]:
 		var target := factory.building_at(point)
 		if target != null:
-			draw_rect(Factory.world_rect(target.area), Color("#f47b6c"), false, 4)
+			var tint := Color("#f47b6c")
+			if mode == Mode.UPGRADE and Catalog.UPGRADES.has(target.kind) and target.state == Factory.Building.State.ACTIVE:
+				tint = Color("#c8a0ff") if Factory.distance_to(target.area, player) <= CELL * 5 else tint
+			draw_rect(Factory.world_rect(target.area), tint, false, 4)
