@@ -13,7 +13,7 @@ class Building:
 	var kind: String
 	var area: Rect2i
 	var rotation: int
-	var mirrored: bool
+	var port_variant: int
 	var hp: int
 	var state := State.BLUEPRINT
 	var materials := 0
@@ -35,11 +35,11 @@ class Building:
 	var grid_id := 0
 	var upgrade_target := ""
 
-	func _init(type: String, footprint: Rect2i, heading: int, flip := false) -> void:
+	func _init(type: String, footprint: Rect2i, heading: int, variant := 0) -> void:
 		kind = type
 		area = footprint
 		rotation = heading
-		mirrored = flip
+		port_variant = variant
 		hp = data().get("hp", 200)
 
 	func data() -> Dictionary:
@@ -61,9 +61,12 @@ class Building:
 		var result: Array[Vector4i] = []
 		if is_logistics():
 			var sides: Array = data()["inputs" if incoming else "outputs"]
+			if kind == "turn" and not incoming:
+				sides = Catalog.TURN_OUTPUTS[port_variant]
+			elif kind == "merge" and incoming:
+				sides = Catalog.MERGE_INPUTS[port_variant]
 			for side: int in sides:
-				var offset := -side if mirrored else side
-				var direction: Vector2i = DIRECTIONS[posmod(rotation + offset, 4)]
+				var direction: Vector2i = DIRECTIONS[(rotation + side) % 4]
 				result.append(Vector4i(area.position.x, area.position.y, direction.x, direction.y))
 		elif (incoming and (data().has("input") or data().has("storage"))) or (
 				not incoming and (data().has("output") or data().has("storage"))):
@@ -138,10 +141,10 @@ func invalid_reason(kind: String, area: Rect2i, player: Vector2, actors: Array[V
 				return "单位挡住了位置"
 	return ""
 
-func place(kind: String, area: Rect2i, rotation: int, player: Vector2, actors: Array[Vector2], flip := false) -> Building:
+func place(kind: String, area: Rect2i, rotation: int, player: Vector2, actors: Array[Vector2], variant := 0) -> Building:
 	if not invalid_reason(kind, area, player, actors).is_empty():
 		return null
-	var building := Building.new(kind, area, rotation, flip)
+	var building := Building.new(kind, area, rotation, variant)
 	buildings.append(building)
 	for y in range(area.position.y, area.end.y):
 		for x in range(area.position.x, area.end.x):
@@ -361,6 +364,13 @@ func available_ore(building: Building) -> Vector2i:
 			if ore.has(cell):
 				return cell
 	return Vector2i(-1, -1)
+
+func remaining_ore(building: Building) -> int:
+	var remaining := 0
+	for y in range(building.area.position.y, building.area.end.y):
+		for x in range(building.area.position.x, building.area.end.x):
+			remaining += int(ore.get(Vector2i(x, y), 0))
+	return remaining
 
 func ready_to_produce(building: Building) -> bool:
 	var recipe: Array = building.data().get("recipe", [])

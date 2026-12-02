@@ -147,7 +147,7 @@ func close_panel() -> void:
 
 func show_categories() -> void:
 	open_panel("建造")
-	for category in ["采集", "生产", "物流", "仓储"]:
+	for category in Catalog.BUILD_CATEGORIES:
 		button(content, category, show_category.bind(category))
 
 func show_category(category: String) -> void:
@@ -155,7 +155,12 @@ func show_category(category: String) -> void:
 	for kind: String in Catalog.KINDS:
 		var definition: Dictionary = Catalog.BUILDINGS[kind]
 		if definition["category"] == category:
-			button(content, "%s    %d 废金属锭" % [definition["name"], definition["cost"]], game.select_building.bind(kind))
+			var variants: Array = Catalog.PORT_VARIANT_NAMES.get(kind, [""])
+			for index in variants.size():
+				var title: String = definition["name"]
+				if not variants[index].is_empty():
+					title += " · " + variants[index]
+				button(content, "%s    %d 废金属锭" % [title, definition["cost"]], game.select_building.bind(kind, index))
 	button(content, "返回分类", show_categories)
 
 func show_briefing() -> void:
@@ -238,8 +243,8 @@ func refresh() -> void:
 		hint.text = game.notice
 	elif not game.selected.is_empty():
 		hint.text = "%s · 左键放置或拖建    R 旋转" % Catalog.BUILDINGS[game.selected]["name"]
-		if game.selected == "turn":
-			hint.text += "    F 切换左右转"
+		if Catalog.PORT_VARIANT_NAMES.has(game.selected):
+			hint.text += "    %s    F 切换接口" % Catalog.PORT_VARIANT_NAMES[game.selected][game.port_variant]
 	elif game.mode == game.Mode.REMOVE:
 		hint.text = "左键拆除并返还物资    Esc 返回"
 	elif game.mode == game.Mode.UPGRADE:
@@ -252,6 +257,8 @@ func refresh() -> void:
 	inspection.visible = (hovered != null or resource.x >= 0) and game.hover_time >= 1.0
 	if inspection.visible and hovered != null:
 		inspection.text = "%s  ·  %s" % [hovered.name_text(), state_text(hovered)]
+		if hovered.kind == "mine":
+			inspection.text += "  ·  可采剩余 %d" % game.factory.remaining_ore(hovered)
 		if game.mode == game.Mode.UPGRADE and Catalog.UPGRADES.has(hovered.kind):
 			inspection.text += "  ·  %d 废金属锭" % Catalog.UPGRADES[hovered.kind]["cost"]
 		inspection.reset_size()
@@ -309,6 +316,8 @@ func refresh_panel() -> void:
 				if row["put"] != null:
 					var full: bool = target.storage.size() >= int(config["storage"]) if config.has("storage") else game.factory.input_free(target) <= 0
 					row["put"].disabled = backpack <= 0 or full
+	if target.kind == "mine":
+		details.text += "\n覆盖范围内可采剩余 %d" % game.factory.remaining_ore(target)
 
 func state_text(target: Factory.Building) -> String:
 	match target.state:

@@ -11,6 +11,13 @@ const ITEMS := {
 const RESOURCE := {"name": "废金属堆", "item": "ore", "stock": 1000}
 const KINDS := ["mine", "furnace", "forge", "warehouse", "belt", "turn", "split", "merge",
 	"generator", "tower", "battery", "advanced_furnace"]
+const BUILD_CATEGORIES := ["采集", "生产", "物流", "仓储", "电力"]
+const PORT_VARIANT_NAMES := {
+	"turn": ["右转", "左转"],
+	"merge": ["后方＋左侧", "后方＋右侧", "左右两侧"]
+}
+const TURN_OUTPUTS := [[1], [3]]
+const MERGE_INPUTS := [[2, 3], [2, 1], [3, 1]]
 
 # Heading indices run clockwise from east. Port lists use outward directions.
 const BUILDINGS := {
@@ -35,11 +42,11 @@ const BUILDINGS := {
 		"cost": 1, "hp": 100, "inputs": [2], "outputs": [0, 1], "color": Color("#666d8b")},
 	"merge": {"name": "汇流物流", "short": "汇", "category": "物流", "size": Vector2i.ONE,
 		"cost": 1, "hp": 100, "inputs": [2, 3], "outputs": [0], "color": Color("#816a89")},
-	"generator": {"name": "基础发电机", "short": "电", "category": "生产", "size": Vector2i(2, 2),
+	"generator": {"name": "基础发电机", "short": "电", "category": "电力", "size": Vector2i(2, 2),
 		"cost": 20, "time": 3.0, "generation": 10, "color": Color("#a6773e")},
-	"tower": {"name": "基础电塔", "short": "塔", "category": "物流", "size": Vector2i.ONE,
+	"tower": {"name": "基础电塔", "short": "塔", "category": "电力", "size": Vector2i.ONE,
 		"cost": 5, "time": 1.0, "hp": 100, "radius": 10.0, "link": 10.0, "color": Color("#408286")},
-	"battery": {"name": "基础蓄电池", "short": "蓄", "category": "仓储", "size": Vector2i(2, 2),
+	"battery": {"name": "基础蓄电池", "short": "蓄", "category": "电力", "size": Vector2i(2, 2),
 		"cost": 10, "time": 3.0, "charge": 300, "color": Color("#567f70")}
 }
 

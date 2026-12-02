@@ -11,10 +11,10 @@ func check(ok: bool, message: String) -> void:
 		failures += 1
 		push_error(message)
 
-func place(factory: Factory, kind: String, x: int, y: int, rotation := 0, flip := false) -> Factory.Building:
+func place(factory: Factory, kind: String, x: int, y: int, rotation := 0, variant := 0) -> Factory.Building:
 	var size: Vector2i = Factory.Catalog.BUILDINGS[kind]["size"]
 	var area := Rect2i(Vector2i(x, y), size)
-	return factory.place(kind, area, rotation, Factory.world_rect(area).get_center(), [], flip)
+	return factory.place(kind, area, rotation, Factory.world_rect(area).get_center(), [], variant)
 
 func run() -> void:
 	var game = load("res://main.tscn").instantiate()
@@ -50,12 +50,31 @@ func run() -> void:
 	var ore_count: int = f.ore[Vector2i(11, 8)]
 	f.advance(3.0)
 	check(mine.grid_id == 0 and f.ore[Vector2i(11, 8)] == ore_count, "Tower shutdown immediately disconnects")
+	var remaining := f.remaining_ore(mine)
+	check(remaining == ore_count + int(f.ore.get(Vector2i(12, 8), 0)) +
+		int(f.ore.get(Vector2i(11, 9), 0)) + int(f.ore.get(Vector2i(12, 9), 0)), "Mine counts only covered resource cells")
+	game.player = mine.center_point() + Vector2(0, 100)
+	game.interact(mine.center_point())
+	check(game.ui.details.text.contains("可采剩余 %d" % remaining), "Mine management shows remaining deposits")
+	game.cancel()
 	f.toggle_module(tower)
 	f.toggle_module(generator)
 	f.advance(3.0)
 	check(f.ore[Vector2i(11, 8)] < ore_count, "Restored power resumes production")
 	f.transfer(warehouse, "blade", false, 1)
 	game.toggle_equipment("blade")
+	game.player = game.enemy - Vector2(97, 0)
+	game.attack(game.enemy)
+	check(game.enemy_hp == 50 and is_equal_approx(game.swing_reach, 96.0), "Target outside displayed swing radius misses")
+	game.attack_delay = 0.0
+	game.player = game.enemy - Vector2(96, 0)
+	game.attack(game.enemy)
+	check(game.enemy_hp == 30 and game.swing_origin == game.player, "Target on displayed swing radius is hit")
+	game.enemy_hp = 50
+	game.attack_delay = 0.0
+	game.attack(game.player + Vector2.RIGHT.rotated(game.SWING_HALF_ANGLE + 0.05) * 100)
+	check(game.enemy_hp == 50, "Target outside displayed swing angle misses")
+	game.attack_delay = 0.0
 	game.player = game.enemy - Vector2(80, 0)
 	for index in 3:
 		game.attack(game.enemy)
@@ -108,11 +127,32 @@ func run() -> void:
 	west.cargo = "ingot"
 	belts.logistics.step(belts.buildings, belts.occupied, belts)
 	check(merge.cargo == "blade" and output.cargo == "ore", "Merge alternation with synchronous movement")
-	var turn := place(belts, "turn", 30, 30, 0, true)
+	var turn := place(belts, "turn", 30, 30, 0, 1)
 	var up := place(belts, "belt", 30, 29, 3)
 	turn.cargo = "armor"
 	belts.logistics.step(belts.buildings, belts.occupied, belts)
 	check(up.cargo == "armor", "Mirrored turn")
+	var opposite_merge := place(belts, "merge", 33, 33, 0, 2)
+	var lower_input := place(belts, "belt", 33, 34, 3)
+	var upper_input := place(belts, "belt", 33, 32, 1)
+	var merge_exit := place(belts, "belt", 34, 33)
+	lower_input.cargo = "ore"
+	upper_input.cargo = "blade"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	check(opposite_merge.cargo == "ore" and merge_exit.cargo == "blade", "Opposite-side merge transports from both sides")
+	game.select_building("merge", 1)
+	var cycle_ports := InputEventKey.new()
+	cycle_ports.physical_keycode = KEY_F
+	cycle_ports.pressed = true
+	game._unhandled_input(cycle_ports)
+	check(game.port_variant == 2, "F cycles merge inputs")
+	game.ui.show_category("电力")
+	var power_buttons := PackedStringArray()
+	for child in game.ui.content.get_children():
+		if child is Button and child.text != "返回分类":
+			power_buttons.append(child.text.get_slice(" ", 0))
+	check(power_buttons == PackedStringArray(["基础发电机", "基础电塔", "基础蓄电池"]), "Dedicated power menu shows all three devices")
 	game.player = Factory.center(Vector2i(40, 40))
 	game.choose_slot(4)
 	game.dragging = true

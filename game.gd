@@ -10,6 +10,7 @@ const DEFAULT_ZOOM := 1.0
 const MIN_ZOOM := 0.75
 const MAX_ZOOM := 2.0
 const ZOOM_STEP := 1.10
+const SWING_HALF_ANGLE := acos(0.65)
 const MODE_NAMES := ["常规", "建造", "拆除", "管理", "升级", "简报"]
 
 enum Mode { NORMAL, BUILD, REMOVE, MANAGE, UPGRADE, BRIEFING }
@@ -34,11 +35,13 @@ var player_flash := 0.0
 var enemy_flash := 0.0
 var swing := 0.0
 var swing_direction := Vector2.RIGHT
+var swing_origin := Vector2.ZERO
+var swing_reach := 0.0
 var aim := Vector2.RIGHT
 var mode := Mode.NORMAL
 var selected := ""
 var build_rotation := 0
-var mirrored := false
+var port_variant := 0
 var dragging := false
 var drag_point := Vector2.ZERO
 var visited: Dictionary = {}
@@ -169,8 +172,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				if mode == Mode.BUILD and not selected.is_empty():
 					build_rotation = (build_rotation + 1) % 4
 			KEY_F:
-				if mode == Mode.BUILD and selected == "turn":
-					mirrored = not mirrored
+				if mode == Mode.BUILD and Catalog.PORT_VARIANT_NAMES.has(selected):
+					port_variant = (port_variant + 1) % Catalog.PORT_VARIANT_NAMES[selected].size()
 			_:
 				if event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_9:
 					choose_slot(event.physical_keycode - KEY_1)
@@ -235,7 +238,7 @@ func world_click(point: Vector2, continuous := false) -> void:
 				visited[area.position] = true
 			var reason := factory.invalid_reason(selected, area, player, actors())
 			if reason.is_empty():
-				factory.place(selected, area, build_rotation, player, actors(), mirrored)
+				factory.place(selected, area, build_rotation, player, actors(), port_variant)
 			elif not continuous:
 				show_notice(reason)
 		Mode.UPGRADE:
@@ -266,7 +269,7 @@ func set_mode(next: int) -> void:
 	selected = ""
 	managed = null
 	build_rotation = 0
-	mirrored = false
+	port_variant = 0
 	dragging = false
 	visited.clear()
 	ui.close_panel()
@@ -310,10 +313,11 @@ func choose_slot(index: int) -> void:
 	if index >= 0 and index < mini(9, Catalog.KINDS.size()):
 		select_building(Catalog.KINDS[index])
 
-func select_building(kind: String) -> void:
+func select_building(kind: String, variant := 0) -> void:
 	if player_hp > 0:
 		set_mode(Mode.BUILD)
 		selected = kind
+		port_variant = variant
 
 func can_manage(target: Factory.Building) -> bool:
 	return target != null
@@ -362,9 +366,11 @@ func attack(point: Vector2) -> void:
 	swing_direction = aim if direction.is_zero_approx() else direction
 	var blade: Dictionary = Catalog.ITEMS["blade"]
 	attack_delay = blade["interval"]
+	swing_origin = player
+	swing_reach = CELL * float(blade["range"])
 	swing = 0.17
-	if enemy_hp > 0 and player.distance_to(enemy) <= CELL * float(blade["range"]):
-		if swing_direction.dot(player.direction_to(enemy)) >= 0.65:
+	if enemy_hp > 0 and swing_origin.distance_to(enemy) <= swing_reach:
+		if absf(swing_direction.angle_to(swing_origin.direction_to(enemy))) <= SWING_HALF_ANGLE:
 			enemy_hp = maxi(0, enemy_hp - int(blade["damage"]))
 			enemy_flash = 0.16
 			enemy_alert = true
@@ -410,7 +416,10 @@ func _draw() -> void:
 	draw_unit(visible_enemy, Color("#d97664"), enemy_hp, 50, enemy_flash, visible_enemy.direction_to(visible_player))
 	if swing > 0.0:
 		var angle := swing_direction.angle()
-		draw_arc(visible_player, CELL * 1.4, angle - 0.62, angle + 0.62, 24, Color("#fff1c6"), 5.0, true)
+		var edge := Color("#fff1c6")
+		for side: float in [-SWING_HALF_ANGLE, SWING_HALF_ANGLE]:
+			draw_line(swing_origin, swing_origin + swing_direction.rotated(side) * swing_reach, edge, 2, true)
+		draw_arc(swing_origin, swing_reach, angle - SWING_HALF_ANGLE, angle + SWING_HALF_ANGLE, 32, edge, 3.0, true)
 
 func draw_building(building: Factory.Building) -> void:
 	var box := Factory.world_rect(building.area).grow(-2)
@@ -483,7 +492,7 @@ func draw_target(point: Vector2) -> void:
 		var box := Factory.world_rect(area).grow(-1)
 		draw_rect(box, Color(tint, 0.28))
 		draw_rect(box, tint, false, 3)
-		var preview := Factory.Building.new(selected, area, build_rotation, mirrored)
+		var preview := Factory.Building.new(selected, area, build_rotation, port_variant)
 		draw_ports(preview)
 	elif mode in [Mode.REMOVE, Mode.UPGRADE]:
 		var target := factory.building_at(point)
