@@ -53,6 +53,21 @@ func run() -> void:
 	factory.transfer(furnace, "ore", true, 1)
 	factory.advance(8)
 	check(furnace.output.get("ingot", 0) == 1, "Manual mining to powered smelting")
+	var original_output: Dictionary = furnace.output.duplicate()
+	game.interact(furnace.center_point())
+	check(game.ui.stock_sections.has("input") and game.ui.stock_sections.has("output"), "Building inventory separates input and output slots")
+	furnace.output["ingot"] = 12
+	game.ui.stock_clicked(furnace, "output", "ingot", 0)
+	game.ui.quantity.text = "7"
+	var before_take: int = factory.backpack["ingot"]
+	game.ui.take_button.pressed.emit()
+	check(furnace.output.get("ingot", 0) == 5 and factory.backpack["ingot"] == before_take + 7, "Typed quantity transfers seven items")
+	game.ui.quantity.text = ""
+	game.ui.take_button.pressed.emit()
+	check(furnace.output.get("ingot", 0) == 5, "Empty quantity transfers nothing")
+	factory.backpack["ingot"] = before_take
+	furnace.output.assign(original_output)
+	game.cancel()
 	check(Factory.room({"ingot": 80}, 1, "ingot") == 20 and Factory.room({"ingot": 80}, 1, "ore") == 0, "Partial stack capacity")
 	Factory.add(factory.backpack, "ingot", 15)
 	var lab := place(factory, "lab", spawn + Vector2i(-4, -3))

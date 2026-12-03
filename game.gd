@@ -721,9 +721,9 @@ func update_enemy(delta: float) -> void:
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, WORLD), Color("#26342e"))
-	var visible := get_viewport_rect().size / camera.zoom
-	var start := Factory.cell_at(camera.position - visible * 0.5).max(Vector2i.ZERO)
-	var end := (Factory.cell_at(camera.position + visible * 0.5) + Vector2i.ONE).min(Factory.MAP_SIZE)
+	var visible_size := get_viewport_rect().size / camera.zoom
+	var start := Factory.cell_at(camera.position - visible_size * 0.5).max(Vector2i.ZERO)
+	var end := (Factory.cell_at(camera.position + visible_size * 0.5) + Vector2i.ONE).min(Factory.MAP_SIZE)
 	for x in range(start.x, end.x + 1):
 		draw_line(Vector2(x, start.y) * CELL, Vector2(x, end.y) * CELL, Color("#34443a"))
 	for y in range(start.y, end.y + 1):
@@ -811,7 +811,7 @@ func draw_minimap() -> void:
 func draw_building(building: Factory.Building) -> void:
 	var box := Factory.world_rect(building.area).grow(-2)
 	var definition := building.data()
-	var tint: Color = definition["color"]
+	var tint: Color = definition.get("color", Color("#69796f"))
 	if building.state == Factory.Building.State.BLUEPRINT or not building.enabled:
 		tint = tint.darkened(0.35)
 	draw_rect(box, tint)
@@ -822,7 +822,8 @@ func draw_building(building: Factory.Building) -> void:
 		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("#fff4d9"))
 	draw_ports(building)
 	if not building.cargo.is_empty():
-		draw_circle(box.position + Vector2(9, 9), 5, Catalog.ITEMS[building.cargo]["color"])
+		var item: Dictionary = Catalog.ITEMS.get(building.cargo, {})
+		draw_circle(box.position + Vector2(9, 9), 5, item.get("color", Color("#eee6cb")))
 	match building.state:
 		Factory.Building.State.BLUEPRINT:
 			draw_rect(box, Color("#92c4f8"), false, 3)

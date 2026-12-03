@@ -39,7 +39,7 @@ func run() -> void:
 		check(false, "Layout legal")
 		quit(failures)
 		return
-	check(f.backpack["ingot"] == 187 and f.backpack["ore"] == 25 and generator.state == Factory.Building.State.BUILDING, "Direct build cost and timer")
+	check(f.backpack["ingot"] == 170 and f.backpack["ore"] == 42 and generator.state == Factory.Building.State.BUILDING, "Direct build cost and timer")
 	f.set_recipe(forge, "blade")
 	f.advance(65.0)
 	check(warehouse.storage.count("blade") >= 3, "Powered mine to warehouse end to end")
@@ -107,6 +107,7 @@ func run() -> void:
 	check(limit.cancel_upgrade(upgrade_plan) and limit.backpack["ingot"] == 2 and upgrade_plan.state == Factory.Building.State.ACTIVE, "Cancel returns only upgrade inputs")
 
 	var belts := Factory.new()
+	belts.backpack["ore"] = 30
 	var split := place(belts, "split", 20, 20)
 	var east := place(belts, "belt", 21, 20)
 	var south := place(belts, "belt", 20, 21, 1)
@@ -115,6 +116,13 @@ func run() -> void:
 	split.cargo = "blade"
 	belts.logistics.step(belts.buildings, belts.occupied, belts)
 	check(east.cargo == "ore" and south.cargo == "blade", "Split alternates and falls back")
+	var mirrored_split := place(belts, "split", 21, 23, 0, 1)
+	var upper_exit := place(belts, "belt", 21, 22, 3)
+	var front_exit := place(belts, "belt", 22, 23)
+	front_exit.cargo = "blade"
+	mirrored_split.cargo = "ore"
+	belts.logistics.step(belts.buildings, belts.occupied, belts)
+	check(upper_exit.cargo == "ore" and front_exit.cargo == "blade", "Mirrored splitter routes north when forward is blocked")
 	split.cargo = "ingot"
 	belts.logistics.step(belts.buildings, belts.occupied, belts)
 	check(split.cargo == "ingot", "Both branches blocked retain item")
@@ -170,6 +178,7 @@ func run() -> void:
 	var shared := place(nets, "battery", 13, 24)
 	var source := place(nets, "generator", 4, 26)
 	nets.advance(5.0)
+	check(source.state == Factory.Building.State.ACTIVE, "Grid test generator is active")
 	check(left.grid_id != right.grid_id, "Battery does not relay between independent grids")
 	var first_binding := shared.tower_id
 	nets.power.rebuild(nets.buildings, Factory.CELL)
@@ -181,6 +190,7 @@ func run() -> void:
 	check(left.grid_id != right.grid_id and shared.grid_id != 0, "Tower shutdown splits the grid without double coverage")
 
 	var fifo := Factory.new()
+	fifo.backpack["ore"] = 1
 	var depot := place(fifo, "warehouse", 35, 35)
 	var out := place(fifo, "belt", 37, 35)
 	depot.storage.append_array(["armor", "ingot", "armor", "blade"])

@@ -20,7 +20,7 @@ const ITEMS := {
 	"health_mod": {"name": "生存强化模块", "icon": "生", "category": "功能模块"}
 }
 const STACKS := {"ore": 50, "ingot": 100, "bolt": 200, "repair": 20, "science": 100, "furnace_kit": 20, "turret_kit": 20}
-const RAW_BUILDINGS := ["mine", "furnace", "forge", "generator", "tower", "battery"]
+const RAW_BUILDINGS := ["mine", "furnace", "generator", "tower", "battery", "belt", "turn", "split", "merge"]
 const PREFABS := {"greenhouse": "greenhouse_kit", "furnace": "furnace_kit", "turret": "turret_kit"}
 const TECH := {
 	"military": ["基础军事技术", 20, ""],
@@ -46,9 +46,11 @@ const KINDS := ["mine", "furnace", "forge", "warehouse", "belt", "turn", "split"
 const BUILD_CATEGORIES := ["采集", "生产", "物流", "仓储", "电力", "防御", "陷阱", "科研", "特殊"]
 const PORT_VARIANT_NAMES := {
 	"turn": ["右转", "左转"],
+	"split": ["前方＋右侧", "前方＋左侧", "左右两侧"],
 	"merge": ["后方＋左侧", "后方＋右侧", "左右两侧"]
 }
 const TURN_OUTPUTS := [[1], [3]]
+const SPLIT_OUTPUTS := [[0, 1], [0, 3], [3, 1]]
 const MERGE_INPUTS := [[2, 3], [2, 1], [3, 1]]
 
 # Heading indices run clockwise from east. Port lists use outward directions.

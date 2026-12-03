@@ -81,6 +81,8 @@ class Building:
 			var sides: Array = data()["inputs" if incoming else "outputs"]
 			if kind == "turn" and not incoming:
 				sides = Catalog.TURN_OUTPUTS[port_variant]
+			elif kind == "split" and not incoming:
+				sides = Catalog.SPLIT_OUTPUTS[port_variant]
 			elif kind == "merge" and incoming:
 				sides = Catalog.MERGE_INPUTS[port_variant]
 			for side: int in sides:
