@@ -18,12 +18,13 @@ func place(factory: Factory, kind: String, x: int, y: int, rotation := 0, varian
 
 func run() -> void:
 	var game = load("res://main.tscn").instantiate()
+	game.beta_enabled = false
 	root.add_child(game)
 	game.set_physics_process(false)
 	check(game.mode == game.Mode.BRIEFING and game.ui.panel.visible, "Opening briefing is visible")
 	game.cancel()
 	var f: Factory = game.factory
-	# The initial 200 ingots fund the entire first line.
+	f.backpack["ore"] = 100
 	var mine := place(f, "mine", 11, 8)
 	var a := place(f, "belt", 13, 8)
 	var furnace := place(f, "furnace", 14, 8)
@@ -38,7 +39,8 @@ func run() -> void:
 		check(false, "Layout legal")
 		quit(failures)
 		return
-	check(f.backpack["ingot"] == 112 and generator.state == Factory.Building.State.BUILDING, "Direct build cost and timer")
+	check(f.backpack["ingot"] == 187 and f.backpack["ore"] == 25 and generator.state == Factory.Building.State.BUILDING, "Direct build cost and timer")
+	f.set_recipe(forge, "blade")
 	f.advance(65.0)
 	check(warehouse.storage.count("blade") >= 3, "Powered mine to warehouse end to end")
 	check(battery.charge > 0 and battery.charge <= 300, "Surplus charged battery")
@@ -90,15 +92,15 @@ func run() -> void:
 	check(furnace.kind == "advanced_furnace" and furnace.hp == 350 and furnace.data()["armor"] == 5, "Upgrade replaces stats")
 
 	var limit := Factory.new()
-	limit.backpack = {"ingot": 3}
+	limit.backpack = {"ore": 3, "armor": 1}
 	var pending := place(limit, "furnace", 5, 5)
-	check(pending.state == Factory.Building.State.BLUEPRINT and limit.backpack["ingot"] == 3, "Shortage creates free blueprint")
+	check(pending.state == Factory.Building.State.BLUEPRINT and limit.backpack["ore"] == 3, "Shortage creates free blueprint")
 	limit.supply(pending, 2)
 	limit.backpack_capacity = 1
 	check(not limit.remove(pending, pending.center_point()) and pending.materials == 2, "Full backpack refuses atomically")
 	limit.backpack_capacity = 500
-	check(limit.remove(pending, pending.center_point()) and limit.backpack["ingot"] == 3, "Blueprint refund")
-	limit.backpack["ingot"] = 12
+	check(limit.remove(pending, pending.center_point()) and limit.backpack["ore"] == 3, "Blueprint refund")
+	limit.backpack = {"ore": 10, "ingot": 2}
 	var upgrade_plan := place(limit, "furnace", 5, 5)
 	check(limit.request_upgrade(upgrade_plan, upgrade_plan.center_point()) and upgrade_plan.state == Factory.Building.State.UPGRADE_PLAN, "Shortage enters upgrade blueprint")
 	limit.supply(upgrade_plan, 2)
@@ -162,6 +164,7 @@ func run() -> void:
 	for x in range(39, 44):
 		check(f.occupied.has(Vector2i(x, 42)), "Drag fills every cell")
 	var nets := Factory.new()
+	nets.backpack["ore"] = 100
 	var left := place(nets, "tower", 5, 24)
 	var right := place(nets, "tower", 23, 24)
 	var shared := place(nets, "battery", 13, 24)

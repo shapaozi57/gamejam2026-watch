@@ -3,6 +3,7 @@ extends Node2D
 const Factory = preload("res://factory.gd")
 const Catalog = preload("res://catalog.gd")
 const Interface = preload("res://interface.gd")
+const BetaRun = preload("res://beta_run.gd")
 const CELL := Factory.CELL
 const WORLD := Vector2(Factory.MAP_SIZE) * CELL
 const RADIUS := CELL * 0.3
@@ -10,12 +11,27 @@ const DEFAULT_ZOOM := 1.0
 const MIN_ZOOM := 0.75
 const MAX_ZOOM := 2.0
 const ZOOM_STEP := 1.10
-const SWING_HALF_ANGLE := acos(0.65)
+const SWING_HALF_ANGLE := PI / 4.0
 const MODE_NAMES := ["常规", "建造", "拆除", "管理", "升级", "简报"]
 
 enum Mode { NORMAL, BUILD, REMOVE, MANAGE, UPGRADE, BRIEFING }
 
 var factory := Factory.new()
+var run := BetaRun.new()
+var seeded := 0
+var beta_enabled := true
+var dialogue: Array = []
+var modal := ""
+var gathering := 0.0
+var second_weapon := ""
+var primary_weapon := ""
+var second_delay := 0.0
+var repair_delay := 0.0
+var player_slow := 0.0
+var modules: Array[String] = ["", "", "", "", ""]
+var player_hp_fraction := 0.0
+var last_max_health := 100
+var held_attacks := [false, false]
 var ui: Interface
 var camera := Camera2D.new()
 var player := Factory.center(Vector2i(16, 16))
@@ -62,15 +78,30 @@ func _ready() -> void:
 	ui.game = self
 	overlay.add_child(ui)
 	update_camera()
-	open_briefing()
+	if beta_enabled:
+		seeded = randi()
+		for argument in OS.get_cmdline_user_args():
+			if argument.begins_with("--seed="):
+				seeded = int(argument.trim_prefix("--seed="))
+		if run.initialize(factory, seeded):
+			relocate(Factory.center(run.map.spawn))
+			factory.turret_target = func(building: Factory.Building): return run.turret_enemy(building, factory)
+			run.vision(factory, player, true)
+			start_dialogue(BetaRun.OPENING)
+		else:
+			show_result("地图初始化失败 · 种子 %d" % seeded)
+	else:
+		open_briefing()
 	ui.refresh()
 
 func _physics_process(delta: float) -> void:
+	if beta_enabled and not modal.is_empty():
+		return
 	previous_player = player
 	previous_enemy = enemy
 	factory.advance(delta)
 	if managed != null:
-		if not factory.buildings.has(managed) or Factory.distance_to(managed.area, player) > 3 * CELL:
+		if not factory.buildings.has(managed) or Factory.distance_to(managed.area, player) > management_range():
 			set_mode(Mode.NORMAL)
 		elif managed.state != ui.panel_state:
 			if can_manage(managed):
@@ -78,6 +109,9 @@ func _physics_process(delta: float) -> void:
 			else:
 				set_mode(Mode.NORMAL)
 	attack_delay = maxf(0, attack_delay - delta)
+	second_delay = maxf(0, second_delay - delta)
+	repair_delay = maxf(0, repair_delay - delta)
+	player_slow = maxf(0, player_slow - delta)
 	enemy_delay = maxf(0, enemy_delay - delta)
 	player_flash = maxf(0, player_flash - delta)
 	enemy_flash = maxf(0, enemy_flash - delta)
@@ -88,9 +122,109 @@ func _physics_process(delta: float) -> void:
 			int(Input.is_physical_key_pressed(KEY_D)) - int(Input.is_physical_key_pressed(KEY_A)),
 			int(Input.is_physical_key_pressed(KEY_S)) - int(Input.is_physical_key_pressed(KEY_W))
 		).normalized()
-		player = move_unit(player, movement * 4.0 * CELL * delta, enemy, enemy_hp > 0)
-		if enemy_hp > 0:
+		var speed := (4.0 + modules.count("speed_mod") * 0.5) * (1.0 + float(run.buffs.get("speed", 0)))
+		player = move_unit(player, movement * speed * CELL * delta * (0.5 if player_slow > 0 else 1.0), enemy, not beta_enabled and enemy_hp > 0)
+		if beta_enabled:
+			for unit in run.units:
+				if unit.hp > 0 and player.distance_to(unit.point) < RADIUS * 2 and player.distance_to(unit.point) < previous_player.distance_to(unit.point):
+					player = previous_player
+					break
+			step_gather(delta, Input.is_physical_key_pressed(KEY_F))
+			if mode == Mode.NORMAL and not ui.blocks_world(get_viewport().get_mouse_position()):
+				if held_attacks[0]:
+					attack(get_global_mouse_position(), 0, false)
+				if held_attacks[1]:
+					attack(get_global_mouse_position(), 1, false)
+		elif enemy_hp > 0:
 			update_enemy(delta)
+	if beta_enabled:
+		step_beta(delta)
+
+func step_beta(delta: float) -> void:
+	sync_player_max()
+	run.step_bolts(delta, factory)
+	run.step_defenses(delta, factory)
+	run.step_units(delta, self)
+	run.vision(factory, player, player_hp > 0)
+	run.step_flow(delta, self)
+	if not run.flow_error.is_empty():
+		show_result(run.flow_error)
+		return
+	if not run.outcome.is_empty():
+		show_result(run.outcome)
+		return
+	if not run.offers.is_empty():
+		show_rewards()
+		return
+	if run.quest == 1 and int(factory.backpack.get("ingot", 0)) >= 20:
+		Factory.add(factory.backpack, "ingot", -20)
+		for unit in run.units:
+			if unit.robot and unit.hp > 0:
+				unit.faction = "player"
+		run.quest = 2
+		start_dialogue(BetaRun.RECRUIT_END)
+	var core: Factory.Building = factory.greenhouse
+	if player_hp == 0:
+		run.respawn_left -= delta
+		if run.respawn_left <= 0:
+			try_respawn(core)
+	elif core != null and core.state == Factory.Building.State.ACTIVE and player.distance_to(core.center_point()) <= 5 * CELL:
+		player_hp_fraction += 20 * delta
+		var points := floori(player_hp_fraction)
+		player_hp_fraction -= points
+		player_hp = mini(max_health(), player_hp + points)
+	else:
+		player_hp_fraction = 0
+
+func relocate(point: Vector2) -> void:
+	player = point
+	previous_player = point
+	visible_player = point
+	update_camera()
+
+func try_respawn(core: Factory.Building) -> void:
+	var origin := factory.spawn_cell if core == null or core.state != Factory.Building.State.ACTIVE else Factory.cell_at(core.center_point())
+	for radius in range(5):
+		for y in range(-radius, radius + 1):
+			for x in range(-radius, radius + 1):
+				var cell := origin + Vector2i(x, y)
+				if not BetaRun.Map.BOUNDS.has_point(cell) or factory.ground.has(cell) or factory.occupied.has(cell):
+					continue
+				var point := Factory.center(cell)
+				if run.units.any(func(unit: BetaRun.Unit): return unit.hp > 0 and unit.point.distance_to(point) < RADIUS * 2):
+					continue
+				relocate(point)
+				player_hp = max_health()
+				return
+
+func step_gather(delta: float, pressed: bool) -> void:
+	var cell := Factory.cell_at(player)
+	if mode != Mode.NORMAL or not pressed or cell != factory.player_reservation:
+		release_gather()
+	if mode != Mode.NORMAL or not pressed:
+		return
+	if factory.player_reserved_amount == 0:
+		var stock: int = factory.ore.get(cell, 0)
+		var mine: Factory.Building = factory.occupied.get(cell)
+		if mine != null and mine.cycle_left > 0 and mine.reserved_mine == cell:
+			stock -= 1
+		factory.player_reserved_amount = mini(1 + modules.count("gather_mod"), mini(stock, factory.backpack_free("ore")))
+		if factory.player_reserved_amount <= 0:
+			return
+		factory.player_reservation = cell
+	gathering += delta
+	if gathering + 0.000001 >= 1:
+		var amount := factory.player_reserved_amount
+		factory.ore[cell] -= amount
+		if factory.ore[cell] <= 0:
+			factory.ore.erase(cell)
+		Factory.add(factory.backpack, "ore", amount)
+		release_gather()
+
+func release_gather() -> void:
+	gathering = 0.0
+	factory.player_reserved_amount = 0
+	factory.player_reservation = Vector2i(-1, -1)
 
 func _process(delta: float) -> void:
 	# The character and camera use the same render position between physics ticks.
@@ -106,6 +240,8 @@ func _process(delta: float) -> void:
 		aim = cursor.normalized()
 	var target := factory.building_at(mouse_world)
 	var resource := Factory.cell_at(mouse_world)
+	if beta_enabled and not factory.visible.has(resource):
+		resource = Vector2i(-1, -1)
 	if ui.blocks_world(get_viewport().get_mouse_position()):
 		target = null
 		resource = Vector2i(-1, -1)
@@ -133,7 +269,9 @@ func move_unit(at: Vector2, offset: Vector2, other: Vector2, check_other: bool) 
 		for y in range(first.y, last.y + 1):
 			for x in range(first.x, last.x + 1):
 				var building: Factory.Building = factory.occupied.get(Vector2i(x, y))
-				if building != null and not building.is_logistics() and Factory.distance_to(building.area, candidate) < RADIUS:
+				var area := Rect2i(x, y, 1, 1)
+				if (factory.ground.has(Vector2i(x, y)) and Factory.distance_to(area, candidate) < RADIUS) or (
+					building != null and building.blocks_movement() and Factory.distance_to(building.area, candidate) < RADIUS):
 					blocked = true
 		if not blocked:
 			next = candidate
@@ -153,9 +291,13 @@ func scroll_zoom(steps: float) -> void:
 	update_camera()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if beta_enabled and not modal.is_empty():
+		if modal == "dialogue" and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode in [KEY_ENTER, KEY_SPACE]:
+			next_dialogue()
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if player_hp <= 0:
-			if event.physical_keycode == KEY_ENTER:
+			if not beta_enabled and event.physical_keycode == KEY_ENTER:
 				get_tree().reload_current_scene()
 			return
 		match event.physical_keycode:
@@ -165,6 +307,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_TAB: open_inventory()
 			KEY_ESCAPE: cancel()
 			KEY_E: interact(get_global_mouse_position())
+			KEY_T: open_technology()
 			KEY_F9:
 				camera_zoom = DEFAULT_ZOOM
 				update_camera()
@@ -186,8 +329,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_RIGHT:
 				if mode in [Mode.BUILD, Mode.REMOVE, Mode.UPGRADE]:
 					cancel()
+				elif beta_enabled and mode == Mode.NORMAL:
+					held_attacks[1] = true
+					attack(get_global_mouse_position(), 1)
 			MOUSE_BUTTON_LEFT:
+				if ui.blocks_world(event.position):
+					return
 				var point := get_global_mouse_position()
+				if beta_enabled and mode == Mode.NORMAL:
+					held_attacks[0] = true
 				if mode in [Mode.BUILD, Mode.UPGRADE] and not ui.blocks_world(event.position):
 					dragging = true
 					drag_point = point
@@ -195,6 +345,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				world_click(point)
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and not event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			held_attacks[0] = false
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			held_attacks[1] = false
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
 		dragging = false
 		visited.clear()
@@ -252,7 +407,10 @@ func world_click(point: Vector2, continuous := false) -> void:
 		Mode.REMOVE:
 			var target := factory.building_at(point)
 			if target != null:
-				if Factory.distance_to(target.area, player) <= 5 * CELL:
+				if target == factory.greenhouse and target.state == Factory.Building.State.ACTIVE:
+					show_notice("建成的人类温室受到拆除保护")
+					return
+				if Factory.distance_to(target.area, player) <= factory.reach * CELL:
 					if not factory.remove(target, player):
 						show_notice("背包容量不足，无法完整返还物资")
 				else:
@@ -260,11 +418,18 @@ func world_click(point: Vector2, continuous := false) -> void:
 
 func actors() -> Array[Vector2]:
 	var result: Array[Vector2] = [player]
-	if enemy_hp > 0:
+	if beta_enabled:
+		for unit in run.units:
+			if unit.hp > 0:
+				result.append(unit.point)
+	elif enemy_hp > 0:
 		result.append(enemy)
 	return result
 
 func set_mode(next: int) -> void:
+	held_attacks.fill(false)
+	if next != Mode.NORMAL:
+		release_gather()
 	mode = next
 	selected = ""
 	managed = null
@@ -289,18 +454,21 @@ func open_upgrade() -> void:
 
 func open_briefing() -> void:
 	if player_hp > 0:
+		if beta_enabled:
+			start_dialogue(BetaRun.OPENING)
+			return
 		set_mode(Mode.BRIEFING)
 		ui.show_briefing()
 
 func abandon_project(target: Factory.Building) -> void:
-	if Factory.distance_to(target.area, player) > 3 * CELL:
+	if Factory.distance_to(target.area, player) > management_range():
 		return
 	var success := factory.cancel_upgrade(target) if target.upgrade_in_progress() else factory.remove(target, player)
 	if not success:
 		show_notice("背包容量不足，无法完整返还物资")
 
 func upgrade_managed(target: Factory.Building) -> void:
-	if not factory.request_upgrade(target, player):
+	if Factory.distance_to(target.area, player) > management_range() or not factory.request_upgrade(target, player):
 		show_notice("此建筑当前不可升级，或已超出范围")
 
 func open_inventory() -> void:
@@ -323,10 +491,16 @@ func can_manage(target: Factory.Building) -> bool:
 	return target != null
 
 func interact(point: Vector2) -> void:
+	if beta_enabled and run.quest == 0:
+		for unit in run.units:
+			if unit.robot and unit.hp > 0 and player.distance_to(unit.point) <= management_range() and point.distance_to(unit.point) <= CELL:
+				run.quest = 1
+				start_dialogue(BetaRun.RECRUIT_START)
+				return
 	var target := factory.building_at(point)
 	if not can_manage(target):
 		return
-	if Factory.distance_to(target.area, player) > 3 * CELL:
+	if Factory.distance_to(target.area, player) > management_range():
 		show_notice("靠近建筑后再按 E")
 		return
 	if managed != target:
@@ -335,14 +509,149 @@ func interact(point: Vector2) -> void:
 		ui.show_building(target)
 
 func cancel() -> void:
+	if not modal.is_empty():
+		return
 	if mode != Mode.NORMAL:
 		set_mode(Mode.NORMAL)
+
+func can_talk_to_robot() -> bool:
+	if not beta_enabled or run.quest != 0 or mode != Mode.NORMAL or player_hp <= 0:
+		return false
+	var point := get_global_mouse_position()
+	for unit in run.units:
+		if unit.robot and unit.hp > 0 and player.distance_to(unit.point) <= management_range() and point.distance_to(unit.point) <= CELL:
+			return true
+	return false
+
+func start_dialogue(lines: Array) -> void:
+	set_mode(Mode.BRIEFING)
+	dialogue = lines.duplicate()
+	modal = "dialogue"
+	ui.show_dialogue(dialogue[0])
+
+func management_range() -> float:
+	return (3 + modules.count("engineer_mod")) * CELL
+
+func max_health() -> int:
+	var bonus := float(run.buffs.get("health", 0)) + (0.2 if factory.tech_completed.has("core") else 0.0)
+	return roundi((100 + modules.count("health_mod") * 20) * (1.0 + bonus))
+
+func sync_player_max() -> void:
+	var maximum := max_health()
+	if player_hp > 0:
+		player_hp = mini(maximum, player_hp + maxi(0, maximum - last_max_health))
+	last_max_health = maximum
+
+func player_armor() -> int:
+	return (5 if armor else 0) + modules.count("health_mod")
+
+func hurt_player(damage: int) -> void:
+	if player_hp <= 0:
+		return
+	player_hp = maxi(0, player_hp - Factory.damage_after_armor(damage, player_armor()))
+	player_flash = 0.18
+	player_slow = 0.5
+	if player_hp == 0:
+		run.deaths += 1
+		run.respawn_left = 5
+		cancel()
+		release_gather()
+
+func equipment(slot: int) -> String:
+	match slot:
+		0: return primary_weapon
+		1: return second_weapon
+		2: return "armor" if armor else ""
+		_: return modules[slot - 3]
+
+func equip(slot: int, item: String) -> void:
+	var old := equipment(slot)
+	if item == old or (not item.is_empty() and int(factory.backpack.get(item, 0)) <= 0):
+		return
+	if not item.is_empty():
+		var category: String = Catalog.ITEMS[item]["category"]
+		if category != ("武器" if slot < 2 else ("护甲" if slot == 2 else "功能模块")):
+			return
+	var contents := factory.backpack_reserved()
+	var before := contents.duplicate()
+	if not item.is_empty():
+		Factory.add(contents, item, -1)
+		Factory.add(before, item, -1)
+	if not old.is_empty():
+		Factory.add(contents, old, 1)
+	var capacity := factory.backpack_capacity + (int(item == "storage_mod") - int(old == "storage_mod")) * 6
+	var old_room := Factory.room(before, factory.backpack_capacity, old)
+	if not old.is_empty() and Factory.slots(contents) > capacity and old_room == 0:
+		show_notice("背包没有可用格位")
+		return
+	if not item.is_empty():
+		Factory.add(factory.backpack, item, -1)
+	if not old.is_empty():
+		Factory.add(factory.backpack, old, 1)
+	match slot:
+		0: primary_weapon = item
+		1: second_weapon = item
+		2: armor = not item.is_empty()
+		_: modules[slot - 3] = item
+	factory.backpack_capacity = capacity
+	factory.reach = 5.0 + modules.count("engineer_mod")
+	sync_player_max()
+	ui.show_inventory()
+
+func use_repair() -> void:
+	if player_hp <= 0 or player_hp >= max_health() or repair_delay > 0 or int(factory.backpack.get("repair", 0)) <= 0:
+		return
+	Factory.add(factory.backpack, "repair", -1)
+	player_hp = mini(max_health(), player_hp + 30)
+	repair_delay = 5.0
+
+func discard_item(item: String, amount: int) -> void:
+	if item != "greenhouse_kit" and amount > 0 and int(factory.backpack.get(item, 0)) >= amount:
+		Factory.add(factory.backpack, item, -amount)
+
+func next_dialogue() -> void:
+	dialogue.pop_front()
+	if dialogue.is_empty():
+		modal = ""
+		cancel()
+	else:
+		ui.show_dialogue(dialogue[0])
+
+func open_technology() -> void:
+	set_mode(Mode.MANAGE)
+	ui.show_technology()
+
+func show_rewards() -> void:
+	set_mode(Mode.BRIEFING)
+	modal = "reward"
+	ui.show_rewards()
+
+func choose_reward(id: String) -> void:
+	if not id in run.offers:
+		return
+	run.claim(id, factory)
+	sync_player_max()
+	modal = ""
+	cancel()
+	if run.reward_queue > 0:
+		run.step_flow(0, self)
+		if not run.offers.is_empty():
+			show_rewards()
+
+func show_result(result: String) -> void:
+	set_mode(Mode.BRIEFING)
+	modal = "result"
+	ui.show_result(result)
 
 func show_notice(message: String) -> void:
 	notice = message
 	notice_time = 2.0
 
 func toggle_equipment(item: String) -> void:
+	if beta_enabled:
+		var slot := 2 if item == "armor" else 0
+		equip(slot, "" if equipment(slot) == item else item)
+		return
 	var equipped := weapon if item == "blade" else armor
 	if not equipped and int(factory.backpack.get(item, 0)) == 0:
 		return
@@ -356,19 +665,38 @@ func toggle_equipment(item: String) -> void:
 		armor = not equipped
 	ui.refresh()
 
-func attack(point: Vector2) -> void:
-	if attack_delay > 0.0:
+func attack(point: Vector2, slot := 0, feedback := true) -> void:
+	if (attack_delay if slot == 0 else second_delay) > 0.0:
 		return
-	if not weapon:
-		show_notice("先从背包装备废料刀")
+	var id := (primary_weapon if slot == 0 else second_weapon) if beta_enabled else ("blade" if weapon else "")
+	if id.is_empty():
+		if feedback:
+			show_notice("武器槽为空")
 		return
+	var blade: Dictionary = Catalog.ITEMS[id]
+	if id == "crossbow":
+		if int(factory.backpack.get("bolt", 0)) == 0:
+			if feedback:
+				show_notice("弩矢不足")
+			return
+		Factory.add(factory.backpack, "bolt", -1)
 	var direction := player.direction_to(point)
 	swing_direction = aim if direction.is_zero_approx() else direction
-	var blade: Dictionary = Catalog.ITEMS["blade"]
-	attack_delay = blade["interval"]
+	if slot == 0:
+		attack_delay = blade["interval"]
+	else:
+		second_delay = blade["interval"]
+	if id == "crossbow":
+		run.shoot(player, swing_direction, roundi(float(blade["damage"]) * (1.0 + float(run.buffs.get("attack", 0)))))
+		return
 	swing_origin = player
 	swing_reach = CELL * float(blade["range"])
 	swing = 0.17
+	if beta_enabled:
+		for target in run.units:
+			if target.faction == "monster" and run.melee(swing_origin, swing_direction, swing_reach, SWING_HALF_ANGLE, target.point, RADIUS):
+				run.hit(target, roundi(float(blade["damage"]) * (1.0 + float(run.buffs.get("attack", 0)))))
+		return
 	if enemy_hp > 0 and swing_origin.distance_to(enemy) <= swing_reach:
 		if absf(swing_direction.angle_to(swing_origin.direction_to(enemy))) <= SWING_HALF_ANGLE:
 			enemy_hp = maxi(0, enemy_hp - int(blade["damage"]))
@@ -400,26 +728,85 @@ func _draw() -> void:
 		draw_line(Vector2(x, start.y) * CELL, Vector2(x, end.y) * CELL, Color("#34443a"))
 	for y in range(start.y, end.y + 1):
 		draw_line(Vector2(start.x, y) * CELL, Vector2(end.x, y) * CELL, Color("#34443a"))
-	for cell: Vector2i in factory.ore:
-		var tone := Color("#725a49") if factory.ore[cell] > 0 else Color("#463e36")
-		var box := Factory.world_rect(Rect2i(cell, Vector2i.ONE)).grow(-3)
-		draw_rect(box, tone)
-		draw_circle(box.get_center(), 11, tone.lightened(0.25))
+	var view_area := Rect2i(start, end - start)
+	for y in range(start.y, end.y):
+		for x in range(start.x, end.x):
+			var cell := Vector2i(x, y)
+			var box := Factory.world_rect(Rect2i(cell, Vector2i.ONE))
+			if factory.ground.has(cell):
+				draw_rect(box, Color("#34566b") if factory.ground[cell] == "water" else Color("#65615a"))
+			var ore_map := run.observed_ore if beta_enabled else factory.ore
+			if ore_map.has(cell):
+				draw_rect(box.grow(-3), Color("#725a49"))
+				draw_circle(box.get_center(), 11, Color("#a77a59"))
 	draw_power_grid()
 	for building in factory.buildings:
 		draw_building(building)
+	if beta_enabled:
+		for y in range(start.y, end.y):
+			for x in range(start.x, end.x):
+				var cell := Vector2i(x, y)
+				if not factory.visible.has(cell):
+					var fog := Color("#030707bc") if run.explored.has(cell) else Color("#030707")
+					draw_rect(Factory.world_rect(Rect2i(cell, Vector2i.ONE)), fog)
+		for unit in run.units:
+			if not view_area.has_point(Factory.cell_at(unit.point)) or not run.can_see(unit.point):
+				continue
+			var color: Color = {"monster": Color("#d97664"), "neutral": Color("#9aa7b1"), "player": Color("#79cabc")}[unit.faction]
+			draw_unit(unit.point, color, unit.hp, 100 if unit.robot else 50, 0.0, unit.point.direction_to(unit.patrol))
+		for bolt in run.bolts:
+			if run.can_see(bolt.point):
+				draw_line(bolt.point, bolt.point - bolt.heading * 16, Color("#fff1b8"), 3)
+		for wreck in run.remains:
+			if run.can_see(wreck.area.get_center()):
+				draw_rect(wreck.area.grow(-5), Color(0.35, 0.29, 0.24, wreck.left / 0.8))
+		draw_minimap()
 	if mode in [Mode.BUILD, Mode.REMOVE, Mode.UPGRADE]:
-		draw_arc(visible_player, CELL * 5, 0.0, TAU, 100, Color("#8db1a9a0"), 2.0, true)
+		draw_arc(visible_player, CELL * factory.reach, 0.0, TAU, 100, Color("#8db1a9a0"), 2.0, true)
 		if not ui.blocks_world(get_viewport().get_mouse_position()):
 			draw_target(get_global_mouse_position())
-	draw_unit(visible_player, Color("#eac881"), player_hp, 100, player_flash, aim)
-	draw_unit(visible_enemy, Color("#d97664"), enemy_hp, 50, enemy_flash, visible_enemy.direction_to(visible_player))
+	draw_unit(visible_player, Color("#eac881"), player_hp, max_health(), player_flash, aim)
+	if not beta_enabled:
+		draw_unit(visible_enemy, Color("#d97664"), enemy_hp, 50, enemy_flash, visible_enemy.direction_to(visible_player))
 	if swing > 0.0:
 		var angle := swing_direction.angle()
 		var edge := Color("#fff1c6")
 		for side: float in [-SWING_HALF_ANGLE, SWING_HALF_ANGLE]:
 			draw_line(swing_origin, swing_origin + swing_direction.rotated(side) * swing_reach, edge, 2, true)
 		draw_arc(swing_origin, swing_reach, angle - SWING_HALF_ANGLE, angle + SWING_HALF_ANGLE, 32, edge, 3.0, true)
+
+func draw_minimap() -> void:
+	# Draw in viewport coordinates so the map stays fixed while the world camera moves.
+	var transform_in_world := get_viewport().get_canvas_transform().affine_inverse()
+	var screen_size := get_viewport_rect().size
+	var size := 192.0
+	var at := Vector2(screen_size.x - size - 20, 20)
+	var scale_factor := size / WORLD.x
+	draw_set_transform_matrix(transform_in_world * Transform2D(0, at))
+	draw_rect(Rect2(0, 0, size, size), Color("#07100e"))
+	var pixel := size / Factory.MAP_SIZE.x
+	for cell: Vector2i in run.explored:
+		var color := Color("#526548")
+		if factory.ground.has(cell):
+			color = Color("#446f82") if factory.ground[cell] == "water" else Color("#7d7566")
+		elif run.observed_ore.has(cell):
+			color = Color("#db965f")
+		if not factory.visible.has(cell):
+			color = color.darkened(0.45)
+		draw_rect(Rect2(Vector2(cell) * pixel, Vector2.ONE * pixel), color)
+	for building in factory.buildings:
+		draw_rect(Rect2(Vector2(building.area.position) * pixel, Vector2(building.area.size) * pixel), Color("#9bd5ac"))
+	for unit in run.units:
+		if unit.hp > 0 and (unit.faction == "player" or (unit.faction == "monster" and run.can_see(unit.point))):
+			draw_circle(unit.point * scale_factor, 2, Color("#df796b") if unit.faction == "monster" else Color("#79cabc"))
+	for index in run.wave_sites:
+		if not run.cleared.has(index) and run.wave_sites[index].x >= 0:
+			draw_circle(Factory.center(run.wave_sites[index]) * scale_factor, 4, Color("#f09865"))
+	var view := screen_size / camera.zoom
+	draw_rect(Rect2((camera.position - view * 0.5) * scale_factor, view * scale_factor), Color("#a6ac95"), false, 1)
+	draw_circle(player * scale_factor, 3, Color("#f2e2aa"))
+	draw_rect(Rect2(0, 0, size, size), Color("#a6ac95"), false, 1)
+	draw_set_transform_matrix(Transform2D.IDENTITY)
 
 func draw_building(building: Factory.Building) -> void:
 	var box := Factory.world_rect(building.area).grow(-2)
@@ -499,5 +886,5 @@ func draw_target(point: Vector2) -> void:
 		if target != null:
 			var tint := Color("#f47b6c")
 			if mode == Mode.UPGRADE and Catalog.UPGRADES.has(target.kind) and target.state == Factory.Building.State.ACTIVE:
-				tint = Color("#c8a0ff") if Factory.distance_to(target.area, player) <= CELL * 5 else tint
+				tint = Color("#c8a0ff") if Factory.distance_to(target.area, player) <= CELL * factory.reach else tint
 			draw_rect(Factory.world_rect(target.area), tint, false, 4)

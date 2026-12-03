@@ -36,12 +36,12 @@ func step(buildings: Array, occupied: Dictionary, factory) -> void:
 	var moves: Dictionary = {}
 	var filled: Dictionary = {}
 	var allow_fallback := false
-	while not vacancies.is_empty():
+	while true:
 		var proposals: Dictionary = {}
 		for source in routes:
 			if moves.has(source):
 				continue
-			var route := choose_route(source, routes[source], vacancies, filled, allow_fallback)
+			var route := choose_route(source, cargo[source], routes[source], vacancies, filled, allow_fallback)
 			if route.is_empty():
 				continue
 			var target = route["target"]
@@ -65,7 +65,9 @@ func step(buildings: Array, occupied: Dictionary, factory) -> void:
 	# Remove old cargo before applying any arrivals, including warehouse FIFO.
 	for source in moves:
 		if source.is_logistics():
-			source.cargo = ""
+			source.cargo_count = maxi(1, source.cargo_count) - 1
+			if source.cargo_count == 0:
+				source.cargo = ""
 		elif source.data().has("storage"):
 			source.storage.pop_front()
 		else:
@@ -75,6 +77,7 @@ func step(buildings: Array, occupied: Dictionary, factory) -> void:
 		var target = route["target"]
 		var item: String = cargo[source]
 		if target.is_logistics():
+			target.cargo_count = (maxi(1, target.cargo_count) if not target.cargo.is_empty() else 0) + 1
 			target.cargo = item
 			if target.kind == "merge":
 				target.next_input = 1 - int(route["input"])
@@ -85,17 +88,26 @@ func step(buildings: Array, occupied: Dictionary, factory) -> void:
 		if source.kind == "split":
 			source.next_output = 1 - int(route["output"])
 
-func choose_route(source, routes: Array, vacancies: Dictionary, filled: Dictionary, allow_fallback: bool) -> Dictionary:
+func choose_route(source, item: String, routes: Array, vacancies: Dictionary, filled: Dictionary, allow_fallback: bool) -> Dictionary:
 	var fallback: Dictionary = {}
 	for route: Dictionary in routes:
+		var target = route["target"]
+		var available := vacancies.has(target)
+		if target.is_logistics():
+			var count: int = maxi(1, target.cargo_count) - int(available)
+			available = not filled.has(target) and (target.cargo.is_empty() or count == 0 or (
+				target.cargo == item and count < int(factory_stack(item))))
 		if route["output"] == source.next_output:
-			if vacancies.has(route["target"]):
+			if available:
 				return route
 			if not allow_fallback and not filled.has(route["target"]):
 				return {}
-		elif vacancies.has(route["target"]):
+		elif available:
 			fallback = route
 	return fallback
+
+func factory_stack(item: String) -> int:
+	return preload("res://catalog.gd").STACKS.get(item, 1)
 
 func outgoing_item(source) -> String:
 	if source.is_logistics():
@@ -108,6 +120,5 @@ func outgoing_item(source) -> String:
 
 func accepts(target, item: String, factory) -> bool:
 	if target.data().has("storage"):
-		return target.storage.size() < int(target.data()["storage"])
-	var recipe: Array = target.data().get("recipe", [])
-	return not recipe.is_empty() and recipe[0] == item and factory.input_free(target) > 0
+		return factory.room(factory.stock_counts(target), target.capacity("storage"), item) > 0
+	return target.accepts_item() == item and factory.input_free(target) > 0

@@ -4,7 +4,7 @@ const Catalog = preload("res://catalog.gd")
 const Logistics = preload("res://logistics.gd")
 const PowerGrid = preload("res://power_grid.gd")
 const CELL := 64.0
-const MAP_SIZE := Vector2i(64, 64)
+const MAP_SIZE := Vector2i(128, 128)
 const DIRECTIONS := [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]
 
 class Building:
@@ -15,9 +15,11 @@ class Building:
 	var rotation: int
 	var port_variant: int
 	var hp: int
+	var stage_max_hp := 1
 	var state := State.BLUEPRINT
 	var materials := 0
 	var cost_paid := 0
+	var paid_item := "ingot"
 	var upgrade_paid := 0
 	var construction_left := 0.0
 	var input: Dictionary = {}
@@ -34,19 +36,35 @@ class Building:
 	var tower_id := 0
 	var grid_id := 0
 	var upgrade_target := ""
+	var recipe_id := ""
+	var cargo_count := 0
+	var action_delay := 0.0
 
 	func _init(type: String, footprint: Rect2i, heading: int, variant := 0) -> void:
 		kind = type
 		area = footprint
 		rotation = heading
 		port_variant = variant
-		hp = data().get("hp", 200)
+		hp = 1
 
 	func data() -> Dictionary:
 		return Catalog.BUILDINGS[kind]
 
 	func is_logistics() -> bool:
 		return data().has("inputs")
+
+	func blocks_movement() -> bool:
+		return not is_logistics() and kind != "wire"
+
+	func recipe() -> Array:
+		return Catalog.FORGE_RECIPES.get(recipe_id, []) if kind == "forge" else data().get("recipe", [])
+
+	func accepts_item() -> String:
+		var selected := recipe()
+		return selected[0] if not selected.is_empty() else data().get("accepted", "")
+
+	func capacity(key: String) -> int:
+		return int(data().get(key, 0))
 
 	func is_running() -> bool:
 		return state == State.ACTIVE and enabled
@@ -84,6 +102,22 @@ class Building:
 var buildings: Array[Building] = []
 var occupied: Dictionary = {}
 var ore: Dictionary = {}
+var ground: Dictionary = {}
+var visible: Dictionary = {}
+var require_visibility := false
+var spawn_cell := Vector2i(64, 64)
+var reach := 5.0
+var greenhouse: Building
+var greenhouse_lost := false
+var constructions := 0
+var layout_revision := 0
+var tech_completed: Dictionary = {}
+var tech_progress: Dictionary = {}
+var research := ""
+var turret_target: Callable
+var player_reservation := Vector2i(-1, -1)
+var player_reserved_amount := 0
+var speed_bonus: Dictionary = {}
 var backpack := {"ingot": 200, "armor": 1}
 var backpack_capacity := 500
 var power := PowerGrid.new()
@@ -122,12 +156,23 @@ func building_at(point: Vector2) -> Building:
 func invalid_reason(kind: String, area: Rect2i, player: Vector2, actors: Array[Vector2]) -> String:
 	if not Rect2i(Vector2i.ZERO, MAP_SIZE).encloses(area):
 		return "超出地图"
-	if distance_to(area, player) > 5.0 * CELL:
+	if distance_to(area, player) > reach * CELL:
 		return "超出建造范围"
+	var tech: String = Catalog.BUILDINGS[kind].get("tech", "")
+	if not tech.is_empty() and not tech_completed.has(tech) and not owns_prefab(kind):
+		return "需要完成科技研究"
+	if kind == "greenhouse" and (greenhouse != null or not owns_prefab(kind)):
+		return "需要人类温室预制件，且每局只能建造一座"
 	var has_ore := false
 	for y in range(area.position.y, area.end.y):
 		for x in range(area.position.x, area.end.x):
 			var cell := Vector2i(x, y)
+			if require_visibility and not visible.has(cell):
+				return "完整占地必须位于视野内"
+			if ground.has(cell):
+				return "地形无法建造"
+			if kind == "greenhouse" and cell.distance_to(spawn_cell) > 20:
+				return "温室必须位于出生安全区"
 			if occupied.has(cell):
 				return "地块已占用"
 			has_ore = has_ore or ore.has(cell)
@@ -135,7 +180,7 @@ func invalid_reason(kind: String, area: Rect2i, player: Vector2, actors: Array[V
 		return "采矿场须覆盖有储量的废金属堆"
 	if kind != "mine" and has_ore:
 		return "建筑须避开废金属堆"
-	if not Catalog.BUILDINGS[kind].has("inputs"):
+	if not Catalog.BUILDINGS[kind].has("inputs") and kind != "wire":
 		for actor in actors:
 			if distance_to(area, actor) < CELL * 0.3:
 				return "单位挡住了位置"
@@ -146,15 +191,30 @@ func place(kind: String, area: Rect2i, rotation: int, player: Vector2, actors: A
 		return null
 	var building := Building.new(kind, area, rotation, variant)
 	buildings.append(building)
+	layout_revision += 1
+	if kind == "greenhouse":
+		greenhouse = building
 	for y in range(area.position.y, area.end.y):
 		for x in range(area.position.x, area.end.x):
 			occupied[Vector2i(x, y)] = building
-	auto_start(building)
+	if owns_prefab(kind):
+		building.paid_item = Catalog.PREFABS[kind]
+		add(backpack, building.paid_item, -1)
+		begin_construction(building, 1)
+	else:
+		building.paid_item = "ore" if kind in Catalog.RAW_BUILDINGS else "ingot"
+		auto_start(building)
 	return building
+
+func owns_prefab(kind: String) -> bool:
+	return int(backpack.get(Catalog.PREFABS.get(kind, ""), 0)) > 0
+
+func project_item(target: Building) -> String:
+	return "ingot" if target.upgrade_in_progress() else target.paid_item
 
 func auto_start(target: Building) -> void:
 	var cost := project_cost(target)
-	if int(backpack.get("ingot", 0)) >= cost:
+	if int(backpack.get(project_item(target), 0)) >= cost:
 		supply(target, cost)
 		start(target)
 
@@ -165,11 +225,12 @@ func supply(target: Building, amount: int) -> void:
 	if not buildings.has(target) or target.state not in [Building.State.BLUEPRINT, Building.State.UPGRADE_PLAN]:
 		return
 	var moved := 0
+	var item := project_item(target)
 	if amount > 0:
-		moved = mini(amount, mini(project_cost(target) - target.materials, int(backpack.get("ingot", 0))))
+		moved = mini(amount, mini(project_cost(target) - target.materials, int(backpack.get(item, 0))))
 	else:
-		moved = -mini(-amount, mini(target.materials, backpack_free()))
-	add(backpack, "ingot", -moved)
+		moved = -mini(-amount, mini(target.materials, backpack_free(item)))
+	add(backpack, item, -moved)
 	target.materials += moved
 
 func start(target: Building) -> void:
@@ -184,16 +245,19 @@ func start(target: Building) -> void:
 		target.construction_left = Catalog.UPGRADES[target.kind]["time"]
 		target.state = Building.State.UPGRADING
 	else:
-		target.cost_paid = cost
-		target.construction_left = target.data().get("time", 0.0)
-		target.state = Building.State.BUILDING if target.construction_left > 0.0 else Building.State.ACTIVE
-		if target.state == Building.State.ACTIVE and target.data().has("power"):
-			power.rebuild(buildings, CELL)
+		begin_construction(target, cost)
+
+func begin_construction(target: Building, cost: int) -> void:
+	target.cost_paid = cost
+	target.construction_left = target.data().get("time", 0.0)
+	target.state = Building.State.BUILDING
+	if target.construction_left <= 0.0:
+		finish_construction(target)
 
 func request_upgrade(target: Building, player: Vector2) -> bool:
 	if target == null or not buildings.has(target) or target.state != Building.State.ACTIVE:
 		return false
-	if not Catalog.UPGRADES.has(target.kind) or distance_to(target.area, player) > 5 * CELL:
+	if not Catalog.UPGRADES.has(target.kind) or distance_to(target.area, player) > reach * CELL:
 		return false
 	var next_kind: String = Catalog.UPGRADES[target.kind]["target"]
 	var next: Dictionary = Catalog.BUILDINGS[next_kind]
@@ -214,7 +278,7 @@ func cancel_upgrade(target: Building) -> bool:
 	if not buildings.has(target) or not target.upgrade_in_progress():
 		return false
 	var refund := target.materials + target.upgrade_paid
-	if refund > backpack_free():
+	if refund > backpack_free("ingot"):
 		return false
 	add(backpack, "ingot", refund)
 	target.materials = 0
@@ -226,18 +290,22 @@ func cancel_upgrade(target: Building) -> bool:
 	return true
 
 func remove(target: Building, player: Vector2) -> bool:
-	if not buildings.has(target) or distance_to(target.area, player) > 5 * CELL:
+	if not buildings.has(target) or distance_to(target.area, player) > reach * CELL:
+		return false
+	if target == greenhouse and target.state == Building.State.ACTIVE:
 		return false
 	var refund: Dictionary = {}
-	add(refund, "ingot", target.materials + target.cost_paid + target.upgrade_paid)
+	add(refund, target.paid_item, target.cost_paid)
+	add(refund, project_item(target), target.materials)
+	add(refund, "ingot", target.upgrade_paid)
 	for inventory in [target.input, target.output, pending_materials(target)]:
 		for item in inventory:
 			add(refund, item, inventory[item])
 	for item in target.storage:
 		add(refund, item, 1)
 	if not target.cargo.is_empty():
-		add(refund, target.cargo, 1)
-	if count_items(refund) > backpack_free():
+		add(refund, target.cargo, maxi(1, target.cargo_count))
+	if not backpack_can_fit(refund):
 		return false
 	for item in refund:
 		add(backpack, item, refund[item])
@@ -245,10 +313,13 @@ func remove(target: Building, player: Vector2) -> bool:
 	return true
 
 func erase_building(target: Building) -> void:
+	if target == greenhouse:
+		greenhouse = null
 	for y in range(target.area.position.y, target.area.end.y):
 		for x in range(target.area.position.x, target.area.end.x):
 			occupied.erase(Vector2i(x, y))
 	buildings.erase(target)
+	layout_revision += 1
 	power.rebuild(buildings, CELL)
 
 static func damage_after_armor(attack: int, armor: int) -> int:
@@ -258,6 +329,8 @@ func damage_building(target: Building, attack: int) -> void:
 	if buildings.has(target):
 		target.hp = maxi(0, target.hp - damage_after_armor(attack, target.data().get("armor", 0)))
 		if target.hp == 0:
+			if target == greenhouse:
+				greenhouse_lost = true
 			erase_building(target)
 
 static func add(inventory: Dictionary, item: String, amount: int) -> void:
@@ -275,17 +348,53 @@ static func count_items(inventory: Dictionary) -> int:
 		total += amount
 	return total
 
-func backpack_free() -> int:
-	return maxi(0, backpack_capacity - count_items(backpack))
+static func slots(inventory: Dictionary) -> int:
+	var used := 0
+	for item in inventory:
+		used += ceili(float(inventory[item]) / float(Catalog.STACKS.get(item, 1)))
+	return used
+
+static func room(inventory: Dictionary, capacity: int, item: String) -> int:
+	var used := slots(inventory)
+	if used > capacity:
+		return 0
+	var stack: int = Catalog.STACKS.get(item, 1)
+	return (capacity - used) * stack + posmod(-int(inventory.get(item, 0)), stack)
+
+func backpack_reserved() -> Dictionary:
+	var contents := backpack.duplicate()
+	add(contents, "ore", player_reserved_amount)
+	return contents
+
+func backpack_free(item := "blade") -> int:
+	return room(backpack_reserved(), backpack_capacity, item)
+
+func backpack_can_fit(refund: Dictionary) -> bool:
+	if refund.is_empty():
+		return true
+	var contents := backpack_reserved()
+	for item in refund:
+		add(contents, item, refund[item])
+	return slots(contents) <= backpack_capacity
 
 func pending_materials(target: Building) -> Dictionary:
-	var recipe: Array = target.data().get("recipe", [])
+	var recipe := target.recipe()
 	if target.cycle_left <= 0.0 or recipe.is_empty() or recipe[0].is_empty():
 		return {}
 	return {recipe[0]: recipe[1]}
 
 func input_free(target: Building) -> int:
-	return int(target.data().get("input", 0)) - count_items(target.input) - count_items(pending_materials(target))
+	var contents := target.input.duplicate()
+	for item in pending_materials(target):
+		add(contents, item, pending_materials(target)[item])
+	var item := target.accepts_item()
+	return 0 if item.is_empty() else room(contents, target.capacity("input"), item)
+
+func stock_counts(target: Building) -> Dictionary:
+	var contents: Dictionary = {}
+	for item in target.storage:
+		add(contents, item, 1)
+	return contents
 
 func cancel_job(target: Building) -> void:
 	var materials := pending_materials(target)
@@ -297,11 +406,11 @@ func cancel_job(target: Building) -> void:
 func transfer(target: Building, item: String, deposit: bool, requested: int, from_input := false) -> void:
 	if not buildings.has(target) or target.state != Building.State.ACTIVE or requested <= 0 or not Catalog.ITEMS.has(item):
 		return
-	var available := int(backpack.get(item, 0)) if deposit else backpack_free()
+	var available := int(backpack.get(item, 0)) if deposit else backpack_free(item)
 	var moved := mini(requested, available)
 	if target.data().has("storage"):
 		if deposit:
-			moved = mini(moved, int(target.data()["storage"]) - target.storage.size())
+			moved = mini(moved, room(stock_counts(target), target.capacity("storage"), item))
 			for index in moved:
 				target.storage.append(item)
 		else:
@@ -309,8 +418,7 @@ func transfer(target: Building, item: String, deposit: bool, requested: int, fro
 			for index in moved:
 				target.storage.erase(item)
 	elif deposit:
-		var recipe: Array = target.data().get("recipe", [])
-		if recipe.is_empty() or recipe[0] != item:
+		if target.accepts_item() != item:
 			return
 		moved = mini(moved, input_free(target))
 		add(target.input, item, moved)
@@ -321,7 +429,7 @@ func transfer(target: Building, item: String, deposit: bool, requested: int, fro
 	add(backpack, item, -moved if deposit else moved)
 
 func toggle_module(target: Building) -> void:
-	if not buildings.has(target) or target.state != Building.State.ACTIVE or target.kind == "warehouse":
+	if not buildings.has(target) or target.state != Building.State.ACTIVE or target.kind in ["warehouse", "wall", "greenhouse"]:
 		return
 	target.enabled = not target.enabled
 	power.rebuild(buildings, CELL)
@@ -330,12 +438,18 @@ func advance(delta: float) -> void:
 	while delta > 0.000001:
 		if until_power <= 0.000001:
 			power.rebuild(buildings, CELL)
-			power.settle(buildings, ready_to_produce)
+			power.settle(buildings, requests_power)
+			step_research()
 			until_power = Catalog.POWER_PERIOD
 		var step := minf(delta, minf(until_transport, until_power))
 		for building in buildings:
 			if building.state in [Building.State.BUILDING, Building.State.UPGRADING]:
 				building.construction_left = maxf(0.0, building.construction_left - step)
+				if building.state == Building.State.BUILDING:
+					var total_time: float = building.data()["time"]
+					var stage := 1 + floori((int(building.data().get("hp", 200)) - 1) * (1.0 - building.construction_left / total_time))
+					building.hp += stage - building.stage_max_hp
+					building.stage_max_hp = stage
 				if building.construction_left <= 0.000001:
 					finish_construction(building)
 			elif building.is_running() and building.powered:
@@ -351,9 +465,14 @@ func finish_construction(building: Building) -> void:
 	if building.state == Building.State.UPGRADING:
 		var old_max: int = building.data().get("hp", 200)
 		building.kind = building.upgrade_target
-		building.hp += int(building.data().get("hp", 200)) - old_max
+		building.hp = maxi(1, building.hp + int(building.data().get("hp", 200)) - old_max)
 		building.upgrade_target = ""
 		building.upgrade_paid = 0
+	else:
+		constructions += 1
+		var maximum: int = building.data().get("hp", 200)
+		building.hp += maximum - building.stage_max_hp
+	building.stage_max_hp = building.data().get("hp", 200)
 	building.state = Building.State.ACTIVE
 	power.rebuild(buildings, CELL)
 
@@ -361,7 +480,7 @@ func available_ore(building: Building) -> Vector2i:
 	for y in range(building.area.position.y, building.area.end.y):
 		for x in range(building.area.position.x, building.area.end.x):
 			var cell := Vector2i(x, y)
-			if ore.has(cell):
+			if int(ore.get(cell, 0)) > (player_reserved_amount if cell == player_reservation else 0):
 				return cell
 	return Vector2i(-1, -1)
 
@@ -373,12 +492,12 @@ func remaining_ore(building: Building) -> int:
 	return remaining
 
 func ready_to_produce(building: Building) -> bool:
-	var recipe: Array = building.data().get("recipe", [])
+	var recipe := building.recipe()
 	if recipe.is_empty():
 		return false
 	if building.cycle_left > 0.0:
 		return true
-	if count_items(building.output) >= int(building.data()["output"]):
+	if room(building.output, building.capacity("output"), recipe[2]) < (int(recipe[4]) if recipe.size() > 4 else 1):
 		return false
 	if building.kind == "mine":
 		return available_ore(building).x >= 0
@@ -387,14 +506,15 @@ func ready_to_produce(building: Building) -> bool:
 func produce(building: Building, delta: float) -> void:
 	if not ready_to_produce(building):
 		return
-	var recipe: Array = building.data()["recipe"]
+	var recipe := building.recipe()
 	if building.cycle_left <= 0.0:
 		building.cycle_left = recipe[3]
 		if building.kind == "mine":
 			building.reserved_mine = available_ore(building)
 		else:
 			add(building.input, recipe[0], -int(recipe[1]))
-	building.cycle_left = maxf(0.0, building.cycle_left - delta)
+	var bonus: float = speed_bonus.get("gather" if building.kind == "mine" else "industry", 0.0)
+	building.cycle_left = maxf(0.0, building.cycle_left - delta * (1.0 + bonus))
 	if building.cycle_left > 0.000001:
 		return
 	building.cycle_left = 0.0
@@ -403,4 +523,42 @@ func produce(building: Building, delta: float) -> void:
 		if ore[building.reserved_mine] <= 0:
 			ore.erase(building.reserved_mine)
 		building.reserved_mine = Vector2i(-1, -1)
-	add(building.output, recipe[2], 1)
+	add(building.output, recipe[2], int(recipe[4]) if recipe.size() > 4 else 1)
+
+func requests_power(building: Building) -> bool:
+	match building.kind:
+		"lab":
+			return not research.is_empty() and int(building.input.get("science", 0)) > 0
+		"turret":
+			return int(building.input.get("bolt", 0)) > 0 and turret_target.is_valid() and turret_target.call(building) != null
+	return ready_to_produce(building)
+
+func select_research(id: String) -> void:
+	if not Catalog.TECH.has(id) or tech_completed.has(id):
+		return
+	var prerequisite: String = Catalog.TECH[id][2]
+	if prerequisite.is_empty() or tech_completed.has(prerequisite):
+		research = id
+
+func step_research() -> void:
+	if research.is_empty():
+		return
+	var id := research
+	for building in buildings:
+		if building.kind != "lab" or not building.is_running() or not building.powered or int(building.input.get("science", 0)) == 0:
+			continue
+		add(building.input, "science", -1)
+		tech_progress[id] = int(tech_progress.get(id, 0)) + 1
+		if tech_progress[id] >= int(Catalog.TECH[id][1]):
+			tech_completed[id] = true
+			research = ""
+			break
+
+func set_recipe(building: Building, id: String) -> void:
+	if building.kind != "forge" or building.state != Building.State.ACTIVE or not Catalog.FORGE_RECIPES.has(id):
+		return
+	var required: String = Catalog.FORGE_RECIPES[id][5]
+	if id == building.recipe_id or (not required.is_empty() and not tech_completed.has(required)):
+		return
+	cancel_job(building)
+	building.recipe_id = id
