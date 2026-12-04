@@ -1,5 +1,8 @@
 extends Control
 
+const Art = preload("res://game_art.gd")
+const UiTheme = preload("res://ui_theme.gd")
+
 const GAME_SCENE := "res://main.tscn"
 const INK := Color("#101b19")
 const PAPER := Color("#f0ebd8")
@@ -14,24 +17,20 @@ var controls_button: Button
 var status: Label
 
 func _ready() -> void:
-	var typeface := SystemFont.new()
-	typeface.font_names = PackedStringArray(["Microsoft YaHei UI", "Noto Sans CJK SC", "Segoe UI"])
-	theme = Theme.new()
-	theme.default_font = typeface
-	theme.default_font_size = 25
-	theme.set_color("font_color", "Label", PAPER)
-	theme.set_color("font_color", "Button", PAPER)
-	theme.set_stylebox("normal", "Button", surface(Color("#1b2a25"), Color("#476052")))
-	theme.set_stylebox("hover", "Button", surface(Color("#2b4136"), ACCENT))
-	theme.set_stylebox("pressed", "Button", surface(Color("#375041"), ACCENT))
-	theme.set_stylebox("focus", "Button", surface(Color.TRANSPARENT, ACCENT))
+	theme = UiTheme.create(25)
 
 	var body := CenterContainer.new()
 	add_child(body)
 	body.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	body.mouse_filter = MOUSE_FILTER_IGNORE
-	body.add_child(home)
-	body.add_child(controls)
+	var plate := PanelContainer.new()
+	plate.theme_type_variation = &"HeaderPanel"
+	plate.custom_minimum_size = Vector2(700, 630)
+	body.add_child(plate)
+	var pages := CenterContainer.new()
+	plate.add_child(pages)
+	pages.add_child(home)
+	pages.add_child(controls)
 	for column in [home, controls]:
 		column.custom_minimum_size.x = 490
 		column.add_theme_constant_override("separation", 14)
@@ -44,11 +43,7 @@ func _ready() -> void:
 	spacer.custom_minimum_size.y = 22
 	home.add_child(spacer)
 	start_button = action(home, "开始游戏", start_game)
-	start_button.add_theme_stylebox_override("normal", surface(ACCENT, ACCENT))
-	start_button.add_theme_stylebox_override("hover", surface(Color("#f6d69c"), PAPER))
-	start_button.add_theme_stylebox_override("pressed", surface(Color("#c8a160"), PAPER))
-	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-		start_button.add_theme_color_override(state, INK)
+	start_button.theme_type_variation = &"PrimaryButton"
 	controls_button = action(home, "操作说明", show_controls.bind(true))
 	action(home, "退出游戏", get_tree().quit)
 	status = caption(home, "", 19, ACCENT)
@@ -71,14 +66,6 @@ func _ready() -> void:
 	back_button = action(controls, "返回主菜单", show_controls.bind(false))
 	resized.connect(queue_redraw)
 	show_controls(false)
-
-func surface(fill: Color, border: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = fill
-	style.border_color = border
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	return style
 
 func caption(parent: Container, value: String, font_size: int, color: Color) -> Label:
 	var label := Label.new()
@@ -118,17 +105,25 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), INK)
 	var center := size * 0.5
-	var step := 64.0
-	var grid := Color("#20312b")
-	for x in range(0, ceili(size.x), int(step)):
-		draw_line(Vector2(x, 0), Vector2(x, size.y), grid)
-	for y in range(0, ceili(size.y), int(step)):
-		draw_line(Vector2(0, y), Vector2(size.x, y), grid)
+	var tile_size := Vector2(128, 128)
+	for y in ceili(size.y / tile_size.y):
+		for x in ceili(size.x / tile_size.x):
+			var tile := "land_2" if (x * 7 + y * 11 + x * y) % 5 < 2 else "land"
+			draw_texture_rect(Art.TERRAIN[tile], Rect2(Vector2(x, y) * tile_size, tile_size), false, Color("#4b493d"))
+			if (x * 13 + y * 7 + x * y) % 11 == 0:
+				draw_texture_rect(Art.TERRAIN["ruin"], Rect2(Vector2(x, y) * tile_size, tile_size), false, Color("#6b7165"))
+	var installations := {
+		"greenhouse": Vector2(0.19, 0.45), "tower": Vector2(0.28, 0.23),
+		"lab": Vector2(0.82, 0.58), "warehouse": Vector2(0.88, 0.25),
+		"generator": Vector2(0.77, 0.82), "turret": Vector2(0.13, 0.78)
+	}
+	for kind in installations:
+		var at: Vector2 = size * installations[kind]
+		var extent := Vector2.ONE * (330 if kind == "greenhouse" else 180)
+		draw_texture_rect(Art.BUILDINGS[kind], Rect2(at - extent * 0.5, extent), false, Color("#98ada1"))
+	draw_rect(Rect2(Vector2.ZERO, size), Color("#08161262"))
 	var radius := minf(size.x, size.y) * 0.42
 	for ratio in [0.74, 0.9, 1.0]:
 		draw_arc(center, radius * ratio, 0, TAU, 120, Color("#31463a"), 1.5, true)
 	for axis in [Vector2.RIGHT, Vector2.DOWN, Vector2.LEFT, Vector2.UP]:
 		draw_line(center + axis * radius * 0.95, center + axis * radius * 1.07, Color("#7b7557"), 2)
-	var plate := Rect2(center - Vector2(310, 315), Vector2(620, 630))
-	draw_rect(plate, Color("#101b19f7"))
-	draw_rect(plate, Color("#425448"), false, 1)

@@ -1,12 +1,14 @@
 extends Control
 
+const Art = preload("res://game_art.gd")
+const UiTheme = preload("res://ui_theme.gd")
+
 const Factory = preload("res://factory.gd")
 const CONTROL_TEXT := "WASD 移动    滚轮 缩放    F9 重置缩放    E 交互    R 旋转    Esc 返回"
 const Catalog = preload("res://catalog.gd")
 const PANEL_WIDTH := 560.0
 
 var game
-var font := SystemFont.new()
 var hud: Label
 var hint: Label
 var inspection: Label
@@ -37,23 +39,10 @@ var quantity: LineEdit
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	mouse_filter = MOUSE_FILTER_IGNORE
-	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI"])
-	var skin := Theme.new()
-	skin.default_font = font
-	skin.default_font_size = 19
-	skin.set_stylebox("panel", "PanelContainer", style(Color("#101c19f5"), Color("#6f8875"), 16))
-	skin.set_stylebox("normal", "Button", style(Color("#293b33"), Color("#5d7563"), 9))
-	skin.set_stylebox("hover", "Button", style(Color("#3e5c4b"), Color("#d1bd7e"), 9))
-	skin.set_stylebox("pressed", "Button", style(Color("#526848"), Color("#f0d796"), 9))
-	skin.set_stylebox("disabled", "Button", style(Color("#202b27"), Color("#39483e"), 9))
-	skin.set_color("font_color", "Label", Color("#eee6cb"))
-	skin.set_color("font_color", "Button", Color("#eee6cb"))
-	skin.set_color("font_disabled_color", "Button", Color("#82907f"))
-	skin.set_stylebox("background", "ProgressBar", style(Color("#303e34"), Color("#4f6055"), 0))
-	skin.set_stylebox("fill", "ProgressBar", style(Color("#b15d50"), Color("#d47e66"), 0))
-	theme = skin
+	theme = UiTheme.create(19)
 
 	top = PanelContainer.new()
+	top.theme_type_variation = &"HeaderPanel"
 	add_child(top)
 	top.position = Vector2(20, 20)
 	top.custom_minimum_size = Vector2(390, 0)
@@ -73,6 +62,7 @@ func _ready() -> void:
 	stack.add_theme_constant_override("separation", 9)
 	toolbar.add_child(stack)
 	hint = label(stack, CONTROL_TEXT, 17)
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var actions := HBoxContainer.new()
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	actions.add_theme_constant_override("separation", 8)
@@ -90,34 +80,25 @@ func _ready() -> void:
 	for index in range(9):
 		var definition: Dictionary = Catalog.BUILDINGS[Catalog.KINDS[index]]
 		var slot := button(shortcuts, "%d  %s" % [index + 1, definition["short"]], game.choose_slot.bind(index))
+		slot.theme_type_variation = &"ItemSlot"
+		slot.icon = Art.BUILDINGS[Catalog.KINDS[index]]
 		slot.custom_minimum_size.x = 72
 		slot.tooltip_text = definition["name"]
 
 	panel = PanelContainer.new()
+	panel.theme_type_variation = &"HeaderPanel"
 	add_child(panel)
 	panel.position = Vector2(24, 112)
 	panel.custom_minimum_size = Vector2(PANEL_WIDTH, 0)
 	panel.hide()
 
 	inspection = Label.new()
-	inspection.add_theme_stylebox_override("normal", style(Color("#17241ff5"), Color("#526758"), 10))
+	inspection.add_theme_stylebox_override("normal", UiTheme.frame(10))
 	inspection.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(inspection)
 	inspection.hide()
 	resized.connect(layout)
 	layout()
-
-func style(fill: Color, border: Color, padding: float) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = fill
-	box.border_color = border
-	box.set_border_width_all(1)
-	box.set_corner_radius_all(7)
-	box.content_margin_left = padding
-	box.content_margin_top = padding
-	box.content_margin_right = padding
-	box.content_margin_bottom = padding
-	return box
 
 func layout() -> void:
 	toolbar.position = Vector2(maxf(20, (size.x - toolbar.size.x) * 0.5), size.y - toolbar.size.y - 18)
@@ -129,7 +110,8 @@ func layout() -> void:
 	elif not game.modal.is_empty():
 		center_panel()
 	else:
-		panel.position = Vector2(24, top.position.y + top.size.y + 14)
+		var hud_height := maxf(top.size.y, top.get_combined_minimum_size().y)
+		panel.position = Vector2(24, top.position.y + hud_height + 14)
 
 func label(parent: Container, value: String, font_size: int) -> Label:
 	var result := Label.new()
@@ -207,6 +189,7 @@ func show_category(category: String) -> void:
 				if locked:
 					price += " · 需 " + Catalog.TECH[required][0]
 				var choice := button(content, "%s    %s" % [title, price], game.select_building.bind(kind, index))
+				choice.icon = Art.BUILDINGS[kind]
 				choice.disabled = (locked or kind == "greenhouse") and not prefab
 	button(content, "返回分类", show_categories)
 
@@ -237,7 +220,7 @@ func show_inventory() -> void:
 		pack_grid = GridContainer.new()
 		pack_grid.columns = 6
 		var pack_scroll := ScrollContainer.new()
-		pack_scroll.custom_minimum_size = Vector2(490, 235)
+		pack_scroll.custom_minimum_size = Vector2(555, 235)
 		inventory.add_child(pack_scroll)
 		pack_scroll.add_child(pack_grid)
 		pack_signature = ""
@@ -248,7 +231,8 @@ func show_inventory() -> void:
 		for index in 8:
 			var item: String = game.equipment(index)
 			var title := "%s · %s" % [names[index], "空" if item.is_empty() else Catalog.item_name(item)]
-			button(slots, title, game.equip.bind(index, "" if selected_item == item else selected_item))
+			var slot := button(slots, title, game.equip.bind(index, "" if selected_item == item else selected_item))
+			slot.theme_type_variation = &"ItemSlot"
 		var actions := HBoxContainer.new()
 		inventory.add_child(actions)
 		if selected_item == "repair":
@@ -275,7 +259,10 @@ func confirm_destroy(item: String, count: int) -> void:
 	if count <= 0:
 		return
 	var dialog := ConfirmationDialog.new()
+	dialog.title = "销毁物品"
 	dialog.dialog_text = "永久销毁 %s ×%d？" % [Catalog.item_name(item), count]
+	dialog.ok_button_text = "销毁"
+	dialog.cancel_button_text = "取消"
 	dialog.confirmed.connect(game.discard_item.bind(item, count))
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
@@ -302,7 +289,9 @@ func refresh_pack_grid() -> void:
 		while count > 0:
 			var current := mini(stack, count)
 			var square := Button.new()
-			square.text = "%s ×%d" % [Catalog.ITEMS[item]["icon"], current]
+			square.theme_type_variation = &"SelectedSlot" if item == selected_item else &"ItemSlot"
+			square.text = "×%d" % current
+			square.icon = Art.ITEMS[item]
 			square.custom_minimum_size = Vector2(72, 39)
 			square.tooltip_text = item_tooltip(item)
 			square.gui_input.connect(pack_right_click.bind(item))
@@ -312,16 +301,34 @@ func refresh_pack_grid() -> void:
 			count -= current
 	for index in maxi(0, game.factory.backpack_capacity - used):
 		var empty := Button.new()
+		empty.theme_type_variation = &"ItemSlot"
 		empty.custom_minimum_size = Vector2(72, 39)
 		empty.disabled = true
 		pack_grid.add_child(empty)
 
 func show_dialogue(line: String) -> void:
-	open_panel(line.get_slice("｜", 0))
-	var message := label(content, line.get_slice("｜", 1), 24)
+	var speaker := line.get_slice("｜", 0)
+	open_panel(speaker)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 18)
+	content.add_child(row)
+	var portrait_frame := PanelContainer.new()
+	portrait_frame.add_theme_stylebox_override("panel", UiTheme.frame(8))
+	row.add_child(portrait_frame)
+	var portrait := TextureRect.new()
+	portrait.custom_minimum_size = Vector2(84, 84)
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	match speaker:
+		"主角": portrait.texture = Art.UNITS["player"]
+		"战斗机器人": portrait.texture = Art.UNITS["robot"]
+		_: portrait.texture = Art.UI["system"]
+	portrait_frame.add_child(portrait)
+	var message := label(row, line.get_slice("｜", 1), 24)
 	message.custom_minimum_size.x = 720
 	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var advance := button(content, "继续  Enter", game.next_dialogue)
+	advance.theme_type_variation = &"PrimaryButton"
 	advance.size_flags_horizontal = SIZE_SHRINK_END
 
 func show_technology() -> void:
@@ -594,16 +601,17 @@ func refresh_stock(target: Factory.Building) -> void:
 			var stack: int = Catalog.STACKS.get(item, 1)
 			while count > 0:
 				var current := mini(stack, count)
-				var square := button(grid, "%s ×%d" % [Catalog.ITEMS[item]["icon"], current], stock_left_click.bind(target, section, item))
+				var square := button(grid, "×%d" % current, stock_left_click.bind(target, section, item))
+				square.theme_type_variation = &"SelectedSlot" if item == stock_selection and section == selected_stock else &"ItemSlot"
+				square.icon = Art.ITEMS[item]
 				square.custom_minimum_size.x = 75
 				square.tooltip_text = item_tooltip(item)
 				square.gui_input.connect(stock_right_click.bind(target, section, item))
-				if item == stock_selection and section == selected_stock:
-					square.add_theme_color_override("font_color", Color("#f5d695"))
 				count -= current
 				used += 1
 		for index in maxi(0, capacity - used):
 			var empty := Button.new()
+			empty.theme_type_variation = &"ItemSlot"
 			empty.custom_minimum_size = Vector2(75, 38)
 			empty.disabled = true
 			grid.add_child(empty)
@@ -614,7 +622,7 @@ func refresh_stock(target: Factory.Building) -> void:
 func blocks_world(point: Vector2) -> bool:
 	return top.get_global_rect().has_point(point) or toolbar.get_global_rect().has_point(point) or (
 		panel.visible and panel.get_global_rect().has_point(point)
-	) or (game.beta_enabled and Rect2(size.x - 212, 20, 192, 192).has_point(point))
+	) or (game.beta_enabled and game.minimap_rect().has_point(point))
 
 func refresh() -> void:
 	toolbar.visible = game.modal.is_empty()

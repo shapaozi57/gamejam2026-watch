@@ -1,5 +1,8 @@
 extends Node2D
 
+const Art = preload("res://game_art.gd")
+const UiTheme = preload("res://ui_theme.gd")
+
 const Factory = preload("res://factory.gd")
 const Catalog = preload("res://catalog.gd")
 const Interface = preload("res://interface.gd")
@@ -12,6 +15,8 @@ const MIN_ZOOM := 0.75
 const MAX_ZOOM := 2.0
 const ZOOM_STEP := 1.10
 const SWING_HALF_ANGLE := PI / 4.0
+const MINIMAP_SIZE := 192.0
+const MINIMAP_PADDING := 10.0
 const MODE_NAMES := ["常规", "建造", "拆除", "管理", "升级", "简报"]
 
 enum Mode { NORMAL, BUILD, REMOVE, MANAGE, UPGRADE, BRIEFING }
@@ -34,6 +39,7 @@ var last_max_health := 100
 var held_attacks := [false, false]
 var ui: Interface
 var camera := Camera2D.new()
+var minimap_frame := UiTheme.frame(0)
 var player := Factory.center(Vector2i(16, 16))
 var enemy := Factory.center(Vector2i(52, 52))
 var previous_player := player
@@ -724,24 +730,27 @@ func _draw() -> void:
 	var visible_size := get_viewport_rect().size / camera.zoom
 	var start := Factory.cell_at(camera.position - visible_size * 0.5).max(Vector2i.ZERO)
 	var end := (Factory.cell_at(camera.position + visible_size * 0.5) + Vector2i.ONE).min(Factory.MAP_SIZE)
-	for x in range(start.x, end.x + 1):
-		draw_line(Vector2(x, start.y) * CELL, Vector2(x, end.y) * CELL, Color("#34443a"))
-	for y in range(start.y, end.y + 1):
-		draw_line(Vector2(start.x, y) * CELL, Vector2(end.x, y) * CELL, Color("#34443a"))
 	var view_area := Rect2i(start, end - start)
 	for y in range(start.y, end.y):
 		for x in range(start.x, end.x):
 			var cell := Vector2i(x, y)
 			var box := Factory.world_rect(Rect2i(cell, Vector2i.ONE))
-			if factory.ground.has(cell):
-				draw_rect(box, Color("#34566b") if factory.ground[cell] == "water" else Color("#65615a"))
+			var alternate := posmod(x * 17 + y * 31 + x * y, 5) < 2
+			var ground: String = factory.ground.get(cell, "")
+			if ground == "water":
+				draw_texture_rect(Art.TERRAIN["water_2" if alternate else "water"], box, false, Color("#548995"))
+			else:
+				draw_texture_rect(Art.TERRAIN["land_2" if alternate else "land"], box, false, Color("#918c77"))
+				if ground == "ruin":
+					draw_texture_rect(Art.TERRAIN["ruin_2" if alternate else "ruin"], box.grow(-3), false, Color("#bcb2a1"))
 			var ore_map := run.observed_ore if beta_enabled else factory.ore
 			if ore_map.has(cell):
-				draw_rect(box.grow(-3), Color("#725a49"))
-				draw_circle(box.get_center(), 11, Color("#a77a59"))
+				draw_texture_rect(Art.TERRAIN["scorch"], box, false)
+				draw_texture_rect(Art.TERRAIN["scrap_2" if alternate else "scrap"], box.grow(-4), false)
 	draw_power_grid()
 	for building in factory.buildings:
-		draw_building(building)
+		if view_area.intersects(building.area):
+			draw_building(building)
 	if beta_enabled:
 		for y in range(start.y, end.y):
 			for x in range(start.x, end.x):
@@ -753,21 +762,32 @@ func _draw() -> void:
 			if not view_area.has_point(Factory.cell_at(unit.point)) or not run.can_see(unit.point):
 				continue
 			var color: Color = {"monster": Color("#d97664"), "neutral": Color("#9aa7b1"), "player": Color("#79cabc")}[unit.faction]
-			draw_unit(unit.point, color, unit.hp, 100 if unit.robot else 50, 0.0, unit.point.direction_to(unit.patrol))
+			var kind := "robot" if unit.robot else "monster"
+			var pose := kind + "_action" if unit.delay > 0.8 or unit.point.distance_squared_to(unit.patrol) > 64 and sin(run.time_total * 15.0 + unit.home.x) > 0 else kind
+			draw_unit(unit.point, color, unit.hp, 100 if unit.robot else 50, unit.slow > 0.35, unit.point.direction_to(unit.patrol), pose)
 		for bolt in run.bolts:
 			if run.can_see(bolt.point):
-				draw_line(bolt.point, bolt.point - bolt.heading * 16, Color("#fff1b8"), 3)
+				draw_oriented(Art.EFFECTS["bolt"], bolt.point, Vector2(26, 26), bolt.heading.angle() + PI / 4)
 		for wreck in run.remains:
 			if run.can_see(wreck.area.get_center()):
-				draw_rect(wreck.area.grow(-5), Color(0.35, 0.29, 0.24, wreck.left / 0.8))
+				draw_texture_rect(Art.TERRAIN["ruin"], wreck.area.grow(-5), false, Color(1, 1, 1, wreck.left / 0.8))
 		draw_minimap()
 	if mode in [Mode.BUILD, Mode.REMOVE, Mode.UPGRADE]:
+		for x in range(start.x, end.x + 1):
+			draw_line(Vector2(x, start.y) * CELL, Vector2(x, end.y) * CELL, Color("#e8ddbb25"))
+		for y in range(start.y, end.y + 1):
+			draw_line(Vector2(start.x, y) * CELL, Vector2(end.x, y) * CELL, Color("#e8ddbb25"))
 		draw_arc(visible_player, CELL * factory.reach, 0.0, TAU, 100, Color("#8db1a9a0"), 2.0, true)
 		if not ui.blocks_world(get_viewport().get_mouse_position()):
 			draw_target(get_global_mouse_position())
-	draw_unit(visible_player, Color("#eac881"), player_hp, max_health(), player_flash, aim)
+	elif mode == Mode.NORMAL and player_hp > 0 and not ui.blocks_world(get_viewport().get_mouse_position()):
+		if not primary_weapon.is_empty() or not second_weapon.is_empty() or weapon:
+			var cursor := get_global_mouse_position()
+			draw_texture_rect(Art.UI["target"], Rect2(cursor - Vector2(11, 11), Vector2(22, 22)), false, Color("#f4d699a8"))
+	var player_pose := "player_action" if swing > 0.0 or player != previous_player and sin(run.time_total * 19.0) > 0 else "player"
+	draw_unit(visible_player, Color("#eac881"), player_hp, max_health(), player_flash > 0, aim, player_pose)
 	if not beta_enabled:
-		draw_unit(visible_enemy, Color("#d97664"), enemy_hp, 50, enemy_flash, visible_enemy.direction_to(visible_player))
+		draw_unit(visible_enemy, Color("#d97664"), enemy_hp, 50, enemy_flash > 0, visible_enemy.direction_to(visible_player), "monster")
 	if swing > 0.0:
 		var angle := swing_direction.angle()
 		var edge := Color("#fff1c6")
@@ -775,13 +795,20 @@ func _draw() -> void:
 			draw_line(swing_origin, swing_origin + swing_direction.rotated(side) * swing_reach, edge, 2, true)
 		draw_arc(swing_origin, swing_reach, angle - SWING_HALF_ANGLE, angle + SWING_HALF_ANGLE, 32, edge, 3.0, true)
 
+func minimap_rect() -> Rect2:
+	var extent := MINIMAP_SIZE + 2.0 * MINIMAP_PADDING
+	return Rect2(get_viewport_rect().size.x - extent - 16, 16, extent, extent)
+
 func draw_minimap() -> void:
 	# Draw in viewport coordinates so the map stays fixed while the world camera moves.
 	var transform_in_world := get_viewport().get_canvas_transform().affine_inverse()
 	var screen_size := get_viewport_rect().size
-	var size := 192.0
-	var at := Vector2(screen_size.x - size - 20, 20)
+	var frame := minimap_rect()
+	var size := MINIMAP_SIZE
 	var scale_factor := size / WORLD.x
+	draw_set_transform_matrix(transform_in_world)
+	draw_style_box(minimap_frame, frame)
+	var at := frame.position + Vector2.ONE * MINIMAP_PADDING
 	draw_set_transform_matrix(transform_in_world * Transform2D(0, at))
 	draw_rect(Rect2(0, 0, size, size), Color("#07100e"))
 	var pixel := size / Factory.MAP_SIZE.x
@@ -801,29 +828,27 @@ func draw_minimap() -> void:
 			draw_circle(unit.point * scale_factor, 2, Color("#df796b") if unit.faction == "monster" else Color("#79cabc"))
 	for index in run.wave_sites:
 		if not run.cleared.has(index) and run.wave_sites[index].x >= 0:
-			draw_circle(Factory.center(run.wave_sites[index]) * scale_factor, 4, Color("#f09865"))
+			var marker := Factory.center(run.wave_sites[index]) * scale_factor
+			draw_texture_rect(Art.UI["port"], Rect2(marker - Vector2(7, 7), Vector2(14, 14)), false, Color("#f09865"))
 	var view := screen_size / camera.zoom
 	draw_rect(Rect2((camera.position - view * 0.5) * scale_factor, view * scale_factor), Color("#a6ac95"), false, 1)
 	draw_circle(player * scale_factor, 3, Color("#f2e2aa"))
-	draw_rect(Rect2(0, 0, size, size), Color("#a6ac95"), false, 1)
 	draw_set_transform_matrix(Transform2D.IDENTITY)
 
 func draw_building(building: Factory.Building) -> void:
 	var box := Factory.world_rect(building.area).grow(-2)
 	var definition := building.data()
-	var tint: Color = definition.get("color", Color("#69796f"))
-	if building.state == Factory.Building.State.BLUEPRINT or not building.enabled:
-		tint = tint.darkened(0.35)
-	draw_rect(box, tint)
-	draw_rect(box, tint.lightened(0.25), false, 2.0)
-	var name_tag: String = definition["short"]
-	var font_size := 18 if building.is_logistics() else 28
-	draw_string(ui.font, box.get_center() + Vector2(-font_size * 0.5, font_size * 0.25), name_tag,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("#fff4d9"))
+	var tint := Color.WHITE if building.enabled else Color("#78837e")
+	if building.state == Factory.Building.State.BLUEPRINT:
+		tint = Color("#8abce580")
+	elif building.state != Factory.Building.State.ACTIVE:
+		tint = Color("#e8cd95bb")
+	draw_building_art(building, box, tint)
 	draw_ports(building)
 	if not building.cargo.is_empty():
-		var item: Dictionary = Catalog.ITEMS.get(building.cargo, {})
-		draw_circle(box.position + Vector2(9, 9), 5, item.get("color", Color("#eee6cb")))
+		var cargo_texture: Texture2D = Art.ITEMS.get(building.cargo)
+		if cargo_texture != null:
+			draw_texture_rect(cargo_texture, Rect2(box.get_center() - Vector2(14, 14), Vector2(28, 28)), false)
 	match building.state:
 		Factory.Building.State.BLUEPRINT:
 			draw_rect(box, Color("#92c4f8"), false, 3)
@@ -834,7 +859,25 @@ func draw_building(building: Factory.Building) -> void:
 			draw_line(box.position, box.end, Color("#f1ba69"), 3)
 		Factory.Building.State.ACTIVE:
 			if definition.has("power"):
-				draw_circle(box.position + Vector2(10, 10), 5, Color("#8de0c6") if building.powered else Color("#e88774"))
+				var power_tint := Color("#82e3b0") if building.powered else Color("#f08880")
+				draw_texture_rect(Art.EFFECTS["power"], Rect2(box.position + Vector2(7, 7), Vector2(17, 17)), false, power_tint)
+
+func draw_building_art(building: Factory.Building, box: Rect2, tint: Color) -> void:
+	var texture: Texture2D = Art.BUILDINGS[building.kind]
+	draw_rect(box.grow(-2), Color(0.08, 0.12, 0.11, tint.a * 0.5))
+	draw_oriented(texture, box.get_center(), box.size, building.rotation * PI / 2, tint)
+	if building.is_logistics():
+		for incoming: bool in [true, false]:
+			for port in building.ports(incoming):
+				var outward := Vector2(port.z, port.w)
+				var edge := box.get_center() + outward * 30
+				draw_line(box.get_center(), edge, Color("#1c2627") * tint, 13)
+				draw_line(box.get_center(), edge, Color("#8a9b92") * tint, 5)
+
+func draw_oriented(texture: Texture2D, at: Vector2, dimensions: Vector2, angle: float, tint := Color.WHITE) -> void:
+	draw_set_transform(at, angle)
+	draw_texture_rect(texture, Rect2(-dimensions * 0.5, dimensions), false, tint)
+	draw_set_transform(Vector2.ZERO)
 
 func draw_ports(building: Factory.Building) -> void:
 	for incoming: bool in [true, false]:
@@ -861,13 +904,17 @@ func draw_arrow(at: Vector2, direction: Vector2, color: Color, size: float) -> v
 	draw_line(tip, at + direction.orthogonal() * size * 0.6, color, 3, true)
 	draw_line(tip, at - direction.orthogonal() * size * 0.6, color, 3, true)
 
-func draw_unit(at: Vector2, color: Color, health: int, maximum: int, flash: float, heading: Vector2) -> void:
+func draw_unit(at: Vector2, color: Color, health: int, maximum: int, flash: bool, heading: Vector2, pose: String) -> void:
+	var art: Texture2D = Art.UNITS[pose]
+	var dimensions := art.get_size() * (51.0 / art.get_height())
+	var angle := heading.angle() + PI
 	if health <= 0:
-		draw_circle(at, RADIUS * 0.65, color.darkened(0.6))
+		draw_oriented(art, at, dimensions, angle + PI / 3, Color("#687470a0"))
 		return
-	draw_circle(at + Vector2(1, 5), RADIUS + 3, Color("#151c19"))
-	draw_circle(at, RADIUS, Color("#ff5344") if flash > 0 else color)
-	draw_line(at, at + heading * RADIUS, Color("#292a22"), 4, true)
+	draw_circle(at + Vector2(1, 5), RADIUS + 1, Color("#10181488"))
+	draw_oriented(art, at, dimensions, angle, Color("#ff8f83") if flash else Color.WHITE)
+	if flash:
+		draw_oriented(Art.EFFECTS["hit"], at + heading * 14, Vector2(8, 20), angle, Color("#ffe6a3"))
 	var bar := at + Vector2(-22, -32)
 	draw_rect(Rect2(bar, Vector2(44, 5)), Color("#171e1a"))
 	draw_rect(Rect2(bar, Vector2(44.0 * health / maximum, 5)), color)
@@ -881,6 +928,7 @@ func draw_target(point: Vector2) -> void:
 		draw_rect(box, Color(tint, 0.28))
 		draw_rect(box, tint, false, 3)
 		var preview := Factory.Building.new(selected, area, build_rotation, port_variant)
+		draw_building_art(preview, box, Color(tint, 0.65))
 		draw_ports(preview)
 	elif mode in [Mode.REMOVE, Mode.UPGRADE]:
 		var target := factory.building_at(point)
