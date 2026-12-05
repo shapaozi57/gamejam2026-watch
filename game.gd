@@ -146,6 +146,9 @@ func _physics_process(delta: float) -> void:
 	if beta_enabled:
 		step_beta(delta)
 
+func _exit_tree() -> void:
+	run.close()
+
 func step_beta(delta: float) -> void:
 	sync_player_max()
 	run.step_bolts(delta, factory)

@@ -132,6 +132,7 @@ func run() -> void:
 	for tick in 360:
 		beta.step_units(1.0 / 60.0, game)
 	check(core.hp < 1000, "Raiders reach and damage the greenhouse through the live simulation")
+	beta.release_agent(raider)
 	beta.units.erase(raider)
 	beta.wave_warning.erase(0)
 	core.hp = 1000
@@ -157,5 +158,84 @@ func run() -> void:
 	beta.outcome = ""
 	beta.step_flow(0, game)
 	check(beta.outcome.begins_with("防守失败"), "Core failure takes precedence over waves cleared")
+	await check_navigation(game)
 	print("V0.65 beta checks, failures: ", failures)
 	quit(failures)
+
+func check_navigation(game) -> void:
+	var beta := Beta.new()
+	var factory := Factory.new()
+	game.factory = factory
+	game.relocate(Factory.center(Vector2i(3, 3)))
+	var left := Vector2i(60, 60)
+	var right := Vector2i(64, 60)
+	var unit := Beta.Unit.new(Factory.center(left), "monster", -1, false)
+	beta.units.append(unit)
+	beta.rebuild_paths(factory)
+	var goal := Factory.center(right)
+	check(beta.move_actor(unit, goal, Factory.CELL, 0, game, "test") == Beta.Route.FOLLOWING
+		and unit.path.has(Vector2i(62, 60)), "A* caches an open route")
+	for y in Factory.MAP_SIZE.y:
+		factory.ground[Vector2i(62, y)] = "water"
+	factory.ground.erase(Vector2i(62, 60))
+	var wall := place(factory, "wall", Vector2i(62, 60))
+	var core := Factory.Building.new("greenhouse", Rect2i(65, 62, 3, 3), 0)
+	factory.greenhouse = core
+	var field := beta.greenhouse_flow(factory)
+	check(wall != null and field.has(right) and not field.has(left), "Blocking building splits the wave spawn region")
+	beta.defending = true
+	beta.defense_time = 299
+	beta.step_flow(1, game)
+	var wave := beta.units.filter(func(actor: Beta.Unit): return actor.wave == 0)
+	check(wave.size() == 30 and wave.all(func(actor: Beta.Unit): return Factory.cell_at(actor.point).x > 62),
+		"Wave spawns only on the greenhouse side of the wall")
+	check(unit.path.is_empty(), "Rebuilding navigation discards the old A* route")
+	check(beta.move_actor(unit, goal, Factory.CELL, 0, game, "test") == Beta.Route.UNREACHABLE, "AI receives an unreachable result")
+	var budget := beta.paths_left
+	beta.move_actor(unit, goal, Factory.CELL, 0, game, "test")
+	check(beta.paths_left == budget, "Unchanged unreachable target does not consume another A* query")
+	factory.erase_building(wall)
+	check(beta.greenhouse_flow(factory).has(left), "Removing the wall restores wave connectivity")
+	check(beta.move_actor(unit, goal, Factory.CELL, 0, game, "test") == Beta.Route.FOLLOWING, "Layout change permits a fresh route")
+
+	var robot := Beta.Unit.new(unit.point + Vector2(Factory.CELL * 0.9, 0), "player", -1, true)
+	beta.units.append(robot)
+	beta.step_units(0, game)
+	check(unit.rvo_agent.is_valid() and robot.rvo_agent.is_valid(), "Monster and allied robot register native avoidance agents")
+	NavigationServer2D.agent_set_velocity(unit.rvo_agent, Vector2.RIGHT * Factory.CELL * 2)
+	for frame in 5:
+		await physics_frame
+	check(unit.rvo_ready and unit.rvo_velocity.x < Factory.CELL * 2, "Native RVO adjusts velocity near the stationary robot")
+	var before := unit.point
+	beta.steer(unit, goal, Factory.CELL * 2, 0.01, game)
+	check(unit.point.is_equal_approx(before + unit.rvo_velocity * 0.01), "Movement applies the computed safe velocity")
+	beta.hit(unit, 100)
+	check(not unit.rvo_agent.is_valid(), "Death releases the avoidance agent immediately")
+	beta.close()
+
+	beta.units.clear()
+	factory.greenhouse = null
+	factory.backpack["greenhouse_kit"] = 1
+	core = place(factory, "greenhouse", Vector2i(65, 62))
+	if core == null:
+		check(false, "Greenhouse placement for crowd test")
+		return
+	factory.advance(3)
+	beta.wave_warning[0] = 0
+	for row in 5:
+		for column in 6:
+			var cell := Vector2i(63 + column, 70 + row)
+			beta.units.append(Beta.Unit.new(Factory.center(cell), "monster", 0, false))
+	var overlap := false
+	for frame in 300:
+		await physics_frame
+		beta.step_units(1.0 / 60.0, game)
+		for index in beta.units.size():
+			var actor := beta.units[index]
+			for neighbor in beta.nearby(actor.point, Beta.UNIT_DIAMETER):
+				if actor != neighbor and actor.point.distance_to(neighbor.point) < Beta.UNIT_DIAMETER - 0.01:
+					overlap = true
+	check(core.hp < 1000, "Thirty raiders reach the greenhouse over physical RVO frames")
+	check(not overlap, "The RVO crowd retains hard collision")
+	check(beta.paths_left == Beta.PATHS_PER_TICK, "Shared wave movement avoids per-unit A* planning")
+	beta.close()

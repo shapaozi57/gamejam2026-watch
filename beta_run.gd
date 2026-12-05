@@ -4,6 +4,10 @@ const Factory = preload("res://factory.gd")
 const Map = preload("res://beta_map.gd")
 const Catalog = preload("res://catalog.gd")
 const CELL := Factory.CELL
+const UNIT_DIAMETER := CELL * 0.6
+const BUCKET_SIZE := CELL * 4
+const PATHS_PER_TICK := 6
+enum Route { FOLLOWING, PENDING, UNREACHABLE }
 const WAVES := [300.0, 600.0]
 const REWARD_TIMES := [120.0, 240.0, 360.0, 480.0]
 const REWARDS := {
@@ -46,8 +50,19 @@ class Unit:
 	var dead_for := 0.0
 	var path: Array[Vector2i] = []
 	var route_goal := Vector2i(-1, -1)
-	var route_time := 0.0
-	var route_reached := false
+	var route_task := ""
+	var route_endpoint := Vector2i(-1, -1)
+	var failed_routes: Dictionary = {}
+	var flow_waypoint := Vector2i(-1, -1)
+	var nav_revision := -1
+	var rvo_agent := RID()
+	var rvo_velocity := Vector2.ZERO
+	var rvo_ready := false
+	var desired_velocity := Vector2.ZERO
+
+	func receive_safe_velocity(velocity: Vector2) -> void:
+		rvo_velocity = velocity
+		rvo_ready = true
 
 	func _init(place: Vector2, side: String, wave_index: int, is_robot: bool) -> void:
 		point = place
@@ -86,6 +101,11 @@ var observed_ore: Dictionary = {}
 var vision_sources: Array[Vector3] = []
 var nav := AStarGrid2D.new()
 var nav_revision := -1
+var paths_left := PATHS_PER_TICK
+var buckets: Dictionary = {}
+var rvo_map := RID()
+var flow_target: Factory.Building
+var flow_next: Dictionary = {}
 
 func initialize(factory: Factory, seed_value: int) -> bool:
 	if not map.generate(seed_value):
@@ -112,6 +132,47 @@ func spawn_group(center: Vector2i, count: int, side: String, wave: int, robot: b
 		var point := Factory.center(candidates[selected])
 		candidates.remove_at(selected)
 		units.append(Unit.new(point, side, wave, robot))
+
+func register_rvo_agent(unit: Unit) -> void:
+	if not rvo_map.is_valid():
+		rvo_map = NavigationServer2D.map_create()
+		NavigationServer2D.map_set_active(rvo_map, true)
+	var agent := NavigationServer2D.agent_create()
+	unit.rvo_agent = agent
+	NavigationServer2D.agent_set_map(agent, rvo_map)
+	NavigationServer2D.agent_set_position(agent, unit.point)
+	NavigationServer2D.agent_set_radius(agent, UNIT_DIAMETER * 0.5)
+	NavigationServer2D.agent_set_neighbor_distance(agent, CELL * 2.5)
+	NavigationServer2D.agent_set_max_neighbors(agent, 12)
+	NavigationServer2D.agent_set_time_horizon_agents(agent, 0.5)
+	NavigationServer2D.agent_set_max_speed(agent, CELL * 3)
+	NavigationServer2D.agent_set_avoidance_enabled(agent, true)
+	NavigationServer2D.agent_set_avoidance_callback(agent, unit.receive_safe_velocity)
+
+func release_agent(unit: Unit) -> void:
+	if unit.rvo_agent.is_valid():
+		NavigationServer2D.free_rid(unit.rvo_agent)
+		unit.rvo_agent = RID()
+		unit.rvo_ready = false
+
+func close() -> void:
+	for unit in units:
+		release_agent(unit)
+	if rvo_map.is_valid():
+		NavigationServer2D.free_rid(rvo_map)
+		rvo_map = RID()
+
+func bucket_at(point: Vector2) -> Vector2i:
+	return Vector2i((point / BUCKET_SIZE).floor())
+
+func nearby(point: Vector2, reach: float) -> Array[Unit]:
+	var result: Array[Unit] = []
+	var first := bucket_at(point - Vector2.ONE * reach)
+	var last := bucket_at(point + Vector2.ONE * reach)
+	for y in range(first.y, last.y + 1):
+		for x in range(first.x, last.x + 1):
+			result.append_array(buckets.get(Vector2i(x, y), []))
+	return result
 
 func vision(factory: Factory, player: Vector2, alive: bool) -> void:
 	vision_sources.clear()
@@ -148,16 +209,16 @@ func can_see(point: Vector2) -> bool:
 			return true
 	return false
 
-func nearest_monster(point: Vector2, reach: float) -> Unit:
+func nearest_monster(unit: Unit, reach: float) -> Unit:
 	var best: Unit
 	var distance := reach
-	for unit in units:
-		if unit.faction != "monster" or unit.hp <= 0:
+	for enemy in nearby(unit.point, reach):
+		if enemy.faction != "monster" or enemy.hp <= 0:
 			continue
-		var candidate := point.distance_to(unit.point)
-		if candidate <= distance:
+		var candidate := unit.point.distance_to(enemy.point)
+		if candidate <= distance and (candidate <= 1.8 * CELL or not route_failed(unit, enemy.point, "chase")):
 			distance = candidate
-			best = unit
+			best = enemy
 	return best
 
 func hit(unit: Unit, damage: int) -> void:
@@ -165,8 +226,10 @@ func hit(unit: Unit, damage: int) -> void:
 		return
 	unit.hp = maxi(0, unit.hp - Factory.damage_after_armor(damage, 5 if unit.robot else 0))
 	unit.slow = 0.5
-	if unit.hp == 0 and unit.faction == "monster":
-		kills += 1
+	if unit.hp == 0:
+		release_agent(unit)
+		if unit.faction == "monster":
+			kills += 1
 
 func melee(origin: Vector2, direction: Vector2, reach: float, half_angle: float, point: Vector2, radius: float) -> bool:
 	var offset := point - origin
@@ -217,92 +280,191 @@ func rebuild_paths(factory: Factory) -> void:
 	nav.region = Map.BOUNDS
 	nav.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
 	nav.update()
+	nav.fill_solid_region(nav.region, false)
 	for cell in factory.ground:
 		nav.set_point_solid(cell)
 	for cell in factory.occupied:
 		if factory.occupied[cell].blocks_movement():
 			nav.set_point_solid(cell)
 	nav_revision = factory.layout_revision
-
-func move_actor(unit: Unit, goal: Vector2, speed: float, delta: float, game) -> void:
-	var destination := Factory.cell_at(goal)
-	if unit.route_time <= 0.0 or unit.route_goal != destination:
-		unit.route_goal = destination
-		unit.route_time = 0.6
-		var start := Factory.cell_at(unit.point)
+	flow_target = null
+	flow_next.clear()
+	for unit in units:
 		unit.path.clear()
-		unit.route_reached = false
-		if nav.is_in_boundsv(start) and nav.is_in_boundsv(destination):
-			var endpoint := destination
-			if nav.is_point_solid(destination):
-				var best := INF
-				for heading in Factory.DIRECTIONS:
-					var neighbor: Vector2i = destination + heading
-					if nav.is_in_boundsv(neighbor) and not nav.is_point_solid(neighbor):
-						var score := neighbor.distance_squared_to(start)
-						if score < best:
-							best = score
-							endpoint = neighbor
-			unit.path = nav.get_id_path(start, endpoint, true)
-			unit.route_reached = not unit.path.is_empty() and unit.path[-1] == endpoint
-			if not unit.path.is_empty():
-				unit.path.pop_front()
+		unit.nav_revision = -1
+		unit.failed_routes.clear()
+		unit.flow_waypoint = Vector2i(-1, -1)
+		unit.rvo_ready = false
+
+func is_walkable(cell: Vector2i) -> bool:
+	return nav.is_in_boundsv(cell) and not nav.is_point_solid(cell)
+
+func approach_cells(building: Factory.Building) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var perimeter := building.area.grow(1)
+	for y in range(perimeter.position.y, perimeter.end.y):
+		for x in range(perimeter.position.x, perimeter.end.x):
+			var cell := Vector2i(x, y)
+			if not building.area.has_point(cell) and is_walkable(cell):
+				cells.append(cell)
+	return cells
+
+func greenhouse_flow(factory: Factory) -> Dictionary:
+	if nav_revision != factory.layout_revision:
+		rebuild_paths(factory)
+	if flow_target == factory.greenhouse:
+		return flow_next
+	flow_target = factory.greenhouse
+	flow_next.clear()
+	if flow_target == null:
+		return flow_next
+	var queue := approach_cells(flow_target)
+	for cell in queue:
+		flow_next[cell] = cell
+	var index := 0
+	while index < queue.size():
+		var cell := queue[index]
+		index += 1
+		# A legal diagonal always has a two-step orthogonal connection.
+		for direction: Vector2i in Factory.DIRECTIONS:
+			var neighbor := cell + direction
+			if not flow_next.has(neighbor) and is_walkable(neighbor):
+				flow_next[neighbor] = cell
+				queue.append(neighbor)
+	return flow_next
+
+func route_failed(unit: Unit, goal: Vector2, task: String) -> bool:
+	var failures: Dictionary = unit.failed_routes.get(task, {})
+	return failures.has(Factory.cell_at(goal))
+
+func move_actor(unit: Unit, goal: Vector2, speed: float, delta: float, game, task: String, building: Factory.Building = null) -> Route:
+	if nav_revision != game.factory.layout_revision:
+		rebuild_paths(game.factory)
+	var start := Factory.cell_at(unit.point)
+	var destination := Factory.cell_at(goal)
+	if unit.wave >= 0 and building != null and building == game.factory.greenhouse:
+		var field := greenhouse_flow(game.factory)
+		if field.has(start):
+			unit.nav_revision = -1
+			if not field.has(unit.flow_waypoint) or unit.point.distance_to(Factory.center(unit.flow_waypoint)) < 3:
+				unit.flow_waypoint = field[start]
+			steer(unit, Factory.center(unit.flow_waypoint), speed, delta, game)
+			return Route.FOLLOWING
+	unit.flow_waypoint = Vector2i(-1, -1)
+
+	if route_failed(unit, goal, task):
+		return Route.UNREACHABLE
+	if unit.nav_revision != nav_revision or unit.route_goal != destination or unit.route_task != task:
+		if paths_left <= 0:
+			return Route.PENDING
+		paths_left -= 1
+		unit.nav_revision = nav_revision
+		unit.route_goal = destination
+		unit.route_task = task
+		unit.path.clear()
+		var endpoints: Array[Vector2i] = []
+		if building != null and building.blocks_movement():
+			endpoints = approach_cells(building)
+			endpoints.sort_custom(func(a: Vector2i, b: Vector2i): return a.distance_squared_to(start) < b.distance_squared_to(start))
+		elif is_walkable(destination):
+			endpoints.append(destination)
+		if is_walkable(start):
+			for endpoint in endpoints:
+				unit.path = nav.get_id_path(start, endpoint)
+				if not unit.path.is_empty():
+					unit.route_endpoint = endpoint
+					break
+		if unit.path.is_empty():
+			if not unit.failed_routes.has(task):
+				unit.failed_routes[task] = {}
+			unit.failed_routes[task][destination] = true
+			return Route.UNREACHABLE
+	steer(unit, Factory.center(unit.path[0]) if not unit.path.is_empty() else (
+		goal if unit.route_endpoint == destination else Factory.center(unit.route_endpoint)), speed, delta, game)
 	while not unit.path.is_empty() and unit.point.distance_to(Factory.center(unit.path[0])) < 3:
 		unit.path.pop_front()
-	if unit.path.is_empty() and not unit.route_reached:
+	return Route.FOLLOWING
+
+func steer(unit: Unit, waypoint: Vector2, speed: float, delta: float, game) -> void:
+	if delta <= 0:
 		return
-	var next := goal
-	if not unit.path.is_empty():
-		next = Factory.center(unit.path[0])
-	var motion := unit.point.direction_to(next) * minf(speed * delta, unit.point.distance_to(next))
-	var candidate: Vector2 = game.move_unit(unit.point, motion, game.player, game.player_hp > 0)
-	for other in units:
+	var distance := unit.point.distance_to(waypoint)
+	unit.desired_velocity = unit.point.direction_to(waypoint) * minf(speed, distance / delta)
+	var velocity := unit.desired_velocity
+	# The server callback supplies the velocity for the next physics step.
+	if unit.rvo_ready and not velocity.is_zero_approx():
+		velocity = unit.rvo_velocity.limit_length(velocity.length())
+	var candidate: Vector2 = game.move_unit(unit.point, velocity * delta, game.player, game.player_hp > 0)
+	for other in nearby(candidate, UNIT_DIAMETER):
 		if other == unit or other.hp <= 0:
 			continue
-		if candidate.distance_squared_to(other.point) < pow(0.6 * CELL, 2) and candidate.distance_squared_to(other.point) < unit.point.distance_squared_to(other.point):
+		var distance_squared := candidate.distance_squared_to(other.point)
+		if distance_squared < UNIT_DIAMETER * UNIT_DIAMETER and distance_squared < unit.point.distance_squared_to(other.point):
 			return
+	var old_bucket := bucket_at(unit.point)
+	var new_bucket := bucket_at(candidate)
+	if old_bucket != new_bucket:
+		buckets[old_bucket].erase(unit)
+		if not buckets.has(new_bucket):
+			buckets[new_bucket] = []
+		buckets[new_bucket].append(unit)
 	unit.point = candidate
 
 func step_units(delta: float, game) -> void:
 	var factory: Factory = game.factory
 	if nav_revision != factory.layout_revision:
 		rebuild_paths(factory)
+	paths_left = PATHS_PER_TICK
+	buckets.clear()
+	for unit in units:
+		if unit.hp > 0:
+			var bucket := bucket_at(unit.point)
+			if not buckets.has(bucket):
+				buckets[bucket] = []
+			buckets[bucket].append(unit)
 	for wreck in remains.duplicate():
 		wreck.left -= delta
 		if wreck.left <= 0:
 			remains.erase(wreck)
 	for unit in units.duplicate():
 		if unit.hp <= 0:
+			release_agent(unit)
 			unit.dead_for += delta
 			if unit.dead_for >= 5:
 				units.erase(unit)
 			continue
 		unit.delay = maxf(0, unit.delay - delta)
-		unit.route_time -= delta
 		unit.slow = maxf(0, unit.slow - delta)
+		unit.desired_velocity = Vector2.ZERO
 		if unit.faction == "monster":
 			step_monster(unit, delta, game)
-		elif unit.faction == "player" and nearest_monster(unit.point, 8 * CELL) != null:
-			var target := nearest_monster(unit.point, 8 * CELL)
-			if unit.point.distance_to(target.point) <= 1.8 * CELL:
+		else:
+			var target := nearest_monster(unit, 8 * CELL) if unit.faction == "player" else null
+			if target == null:
+				patrol_unit(unit, delta, game)
+			elif unit.point.distance_to(target.point) <= 1.8 * CELL:
 				if unit.delay == 0:
 					hit(target, 20)
 					unit.delay = 0.5
-			else:
-				move_actor(unit, target.point, (1.5 if unit.slow > 0 else 3.0) * CELL, delta, game)
-		else:
-			patrol_unit(unit, delta, game)
+			elif move_actor(unit, target.point, (1.5 if unit.slow > 0 else 3.0) * CELL, delta, game, "chase") == Route.UNREACHABLE:
+				patrol_unit(unit, delta, game)
+		if unit.hp > 0 and (unit.faction == "monster" or unit.faction == "player"):
+			if not unit.rvo_agent.is_valid():
+				register_rvo_agent(unit)
+			NavigationServer2D.agent_set_position(unit.rvo_agent, unit.point)
+			NavigationServer2D.agent_set_velocity(unit.rvo_agent, unit.desired_velocity)
 
 func patrol_unit(unit: Unit, delta: float, game) -> void:
 	if unit.point.distance_to(unit.patrol) >= 8:
 		var speed := (3 if unit.robot else 2) * CELL
-		move_actor(unit, unit.patrol, speed * (0.5 if unit.slow > 0 else 1.0), delta, game)
-		return
+		if move_actor(unit, unit.patrol, speed * (0.5 if unit.slow > 0 else 1.0), delta, game, "patrol") != Route.UNREACHABLE:
+			return
+		unit.patrol = unit.point
 	unit.wait += delta
 	if unit.wait >= 1.0:
 		unit.wait = 0.0
 		var candidate := unit.home + Vector2.from_angle(map.rng.randf() * TAU) * map.rng.randf_range(0, 4) * CELL
-		if not game.factory.ground.has(Factory.cell_at(candidate)):
+		if is_walkable(Factory.cell_at(candidate)) and not route_failed(unit, candidate, "patrol"):
 			unit.patrol = candidate
 
 func step_monster(unit: Unit, delta: float, game) -> void:
@@ -312,27 +474,30 @@ func step_monster(unit: Unit, delta: float, game) -> void:
 	var closest := INF
 	var reach := CELL * 8
 	if unit.wave < 0 and unit.point.distance_to(unit.home) > 12 * CELL:
-		move_actor(unit, unit.home, 2 * CELL, delta, game)
-		return
+		if move_actor(unit, unit.home, 2 * CELL, delta, game, "return") != Route.UNREACHABLE:
+			return
 	if game.player_hp > 0 and unit.point.distance_to(game.player) <= reach:
-		target = game
-		goal = game.player
-		closest = unit.point.distance_to(goal)
-	for friend in units:
+		var distance: float = unit.point.distance_to(game.player)
+		if distance <= 1.3 * CELL or not route_failed(unit, game.player, "chase"):
+			target = game
+			goal = game.player
+			closest = distance
+	for friend in nearby(unit.point, reach):
 		if friend.hp <= 0 or friend.faction != "player":
 			continue
 		var distance := unit.point.distance_to(friend.point)
-		if distance <= reach and distance < closest:
+		if distance <= reach and distance < closest and (distance <= 1.3 * CELL or not route_failed(unit, friend.point, "chase")):
 			target = friend
 			goal = friend.point
 			closest = distance
 	for building in factory.buildings:
 		var distance := Factory.distance_to(building.area, unit.point)
 		if distance <= reach and distance < closest:
-			var rect := Factory.world_rect(building.area)
-			goal = unit.point.clamp(rect.position, rect.end)
-			target = building
-			closest = distance
+			if distance <= CELL or not route_failed(unit, building.center_point(), "siege"):
+				var rect := Factory.world_rect(building.area)
+				goal = unit.point.clamp(rect.position, rect.end)
+				target = building
+				closest = distance
 	if target == null and unit.wave >= 0 and defense_time >= float(wave_warning.get(unit.wave, INF)) and factory.greenhouse != null:
 		target = factory.greenhouse
 		var rect := Factory.world_rect(factory.greenhouse.area)
@@ -345,8 +510,8 @@ func step_monster(unit: Unit, delta: float, game) -> void:
 		if unit.delay == 0.0:
 			unit.delay = 1.0
 			var heading := unit.point.direction_to(goal)
-			for friend in units:
-				if friend.faction == "player" and melee(unit.point, heading, CELL, PI / 6, friend.point, 0.3 * CELL):
+			for friend in nearby(unit.point, CELL * 1.3):
+				if friend.hp > 0 and friend.faction == "player" and melee(unit.point, heading, CELL, PI / 6, friend.point, 0.3 * CELL):
 					hit(friend, 10)
 			if game.player_hp > 0 and melee(unit.point, heading, CELL, PI / 6, game.player, 0.3 * CELL):
 				game.hurt_player(10)
@@ -358,7 +523,11 @@ func step_monster(unit: Unit, delta: float, game) -> void:
 					if building.hp == 0:
 						remains.append({"area": rect, "left": 0.8})
 	else:
-		move_actor(unit, goal, (1.0 if unit.slow > 0 else 2.0) * CELL, delta, game)
+		var building := target as Factory.Building
+		var task := "chase" if building == null else "siege"
+		var route_goal := goal if building == null else building.center_point()
+		if move_actor(unit, route_goal, (1.0 if unit.slow > 0 else 2.0) * CELL, delta, game, task, building) == Route.UNREACHABLE:
+			patrol_unit(unit, delta, game)
 
 func step_defenses(delta: float, factory: Factory) -> void:
 	for building in factory.buildings.duplicate():
@@ -414,7 +583,7 @@ func step_flow(delta: float, game) -> void:
 		return
 	defense_time += delta
 	if wave_count < WAVES.size() and defense_time >= WAVES[wave_count] and defense_time >= wave_retry:
-		var reachable := map.reachable_land()
+		var reachable := greenhouse_flow(factory).duplicate()
 		for cell in factory.occupied:
 			reachable.erase(cell)
 		for unit in units:
