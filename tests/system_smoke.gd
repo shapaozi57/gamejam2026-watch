@@ -40,6 +40,7 @@ func run() -> void:
 		quit(failures)
 		return
 	check(f.backpack["ingot"] == 170 and f.backpack["ore"] == 42 and generator.state == Factory.Building.State.BUILDING, "Direct build cost and timer")
+	f.advance(3.0)
 	f.set_recipe(forge, "blade")
 	f.advance(65.0)
 	check(warehouse.storage.count("blade") >= 3, "Powered mine to warehouse end to end")
@@ -102,6 +103,7 @@ func run() -> void:
 	check(limit.remove(pending, pending.center_point()) and limit.backpack["ore"] == 3, "Blueprint refund")
 	limit.backpack = {"ore": 10, "ingot": 2}
 	var upgrade_plan := place(limit, "furnace", 5, 5)
+	limit.advance(2.0)
 	check(limit.request_upgrade(upgrade_plan, upgrade_plan.center_point()) and upgrade_plan.state == Factory.Building.State.UPGRADE_PLAN, "Shortage enters upgrade blueprint")
 	limit.supply(upgrade_plan, 2)
 	check(limit.cancel_upgrade(upgrade_plan) and limit.backpack["ingot"] == 2 and upgrade_plan.state == Factory.Building.State.ACTIVE, "Cancel returns only upgrade inputs")
@@ -193,6 +195,7 @@ func run() -> void:
 	fifo.backpack["ore"] = 1
 	var depot := place(fifo, "warehouse", 35, 35)
 	var out := place(fifo, "belt", 37, 35)
+	fifo.advance(2.0)
 	depot.storage.append_array(["armor", "ingot", "armor", "blade"])
 	fifo.transfer(depot, "armor", false, 1)
 	fifo.logistics.step(fifo.buildings, fifo.occupied, fifo)

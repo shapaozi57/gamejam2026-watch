@@ -6,6 +6,7 @@ var seed_value: int
 var rng := RandomNumberGenerator.new()
 var terrain: Dictionary = {}
 var deposits: Dictionary = {}
+var resin: Dictionary = {}
 var camps: Array[Vector2i] = []
 var spawn := Vector2i.ZERO
 var npc := Vector2i.ZERO
@@ -17,6 +18,7 @@ func generate(value: int) -> bool:
 	for attempt in 10:
 		terrain.clear()
 		deposits.clear()
+		resin.clear()
 		camps.clear()
 		spawn = Vector2i(rng.randi_range(54, 73), rng.randi_range(54, 73))
 		if generate_layout():
@@ -76,6 +78,8 @@ func generate_layout() -> bool:
 	for region in regions:
 		if not reachable.has(region.get_center()):
 			return false
+	if not place_resin(regions, protected, reachable):
+		return false
 	for attempt in 500:
 		var point := Vector2i(rng.randi_range(12, 115), rng.randi_range(12, 115))
 		if point.distance_to(spawn) < 37 or camps.any(func(other: Vector2i): return other.distance_to(point) < 16):
@@ -92,6 +96,32 @@ func generate_layout() -> bool:
 			npc = point
 			return camps.size() == 8
 	return false
+
+func place_resin(regions: Array[Rect2i], protected: Rect2i, reachable: Dictionary) -> bool:
+	var count := rng.randi_range(6, 10)
+	for index in count:
+		var placed := false
+		for attempt in 1000:
+			var origin := Vector2i(rng.randi_range(4, 117), rng.randi_range(4, 117))
+			if index == 0:
+				origin = spawn + Vector2i(rng.randi_range(-18, 15), rng.randi_range(-18, 15))
+			var patch := Rect2i(origin, Vector2i(rng.randi_range(3, 4), rng.randi_range(4, 6)))
+			if patch.intersects(protected) or not clear_area(patch) or regions.any(func(other: Rect2i): return other.grow(5).intersects(patch)):
+				continue
+			if not reachable.has(patch.get_center()):
+				continue
+			if index == 0 and (distance_to_patch(patch, spawn) > 18.0 or (Vector2(patch.position - spawn).abs().max(Vector2(patch.end - Vector2i.ONE - spawn).abs())).length() > 20.0):
+				continue
+			fill(patch, resin, 600)
+			regions.append(patch)
+			placed = true
+			break
+		if not placed:
+			return false
+	return true
+
+func distance_to_patch(area: Rect2i, point: Vector2i) -> float:
+	return point.distance_to(point.clamp(area.position, area.end - Vector2i.ONE))
 
 func fill(area: Rect2i, layer: Dictionary, value: Variant) -> void:
 	for y in range(area.position.y, area.end.y):

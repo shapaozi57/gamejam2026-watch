@@ -50,6 +50,7 @@ func run() -> void:
 		check(false, "Visible starter placement")
 		quit(failures)
 		return
+	factory.advance(2.0)
 	factory.transfer(furnace, "ore", true, 1)
 	factory.advance(8)
 	check(furnace.output.get("ingot", 0) == 1, "Manual mining to powered smelting")
@@ -150,7 +151,7 @@ func run() -> void:
 	check(beta.wave_count == 2 and beta.units.filter(func(unit): return unit.wave == 1).size() == 30, "Second wave spawns independently")
 	for unit in beta.units:
 		if unit.wave >= 0:
-			beta.hit(unit, 500)
+			beta.hit(unit, 2000)
 	beta.step_flow(0, game)
 	check(beta.outcome.begins_with("防守胜利"), "Both waves cleared with surviving greenhouse")
 	factory.damage_building(core, 2000)
@@ -205,7 +206,7 @@ func check_navigation(game) -> void:
 	NavigationServer2D.agent_set_velocity(unit.rvo_agent, Vector2.RIGHT * Factory.CELL * 2)
 	for frame in 5:
 		await physics_frame
-	check(unit.rvo_ready and unit.rvo_velocity.x < Factory.CELL * 2, "Native RVO adjusts velocity near the stationary robot")
+	check(unit.rvo_ready and is_equal_approx(unit.rvo_velocity.x, Factory.CELL * 2), "Opposing factions do not avoid each other in RVO")
 	var before := unit.point
 	beta.steer(unit, goal, Factory.CELL * 2, 0.01, game)
 	check(unit.point.is_equal_approx(before + unit.rvo_velocity * 0.01), "Movement applies the computed safe velocity")

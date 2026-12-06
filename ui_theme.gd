@@ -13,6 +13,13 @@ const MUTED := Color("#89998f")
 const INK := Color("#161e18")
 const GOLD := Color("#f5d695")
 
+static func durability_color(fraction: float) -> Color:
+	if fraction <= 0.3:
+		return Color("#f39182")
+	if fraction <= 0.6:
+		return Color("#f5c776")
+	return Color("#90dbb4")
+
 static func create(font_size: int) -> Theme:
 	var skin := Theme.new()
 	var font := SystemFont.new()

@@ -1,6 +1,13 @@
 extends RefCounted
 
 const BUILDINGS := {
+	"resin_mine": preload("res://assets/art/buildings/mine.png"),
+	"chem": preload("res://assets/art/buildings/furnace.png"),
+	"mg_tower": preload("res://assets/art/buildings/turret.png"),
+	"flame_tower": preload("res://assets/art/buildings/turret.png"),
+	"grenade_tower": preload("res://assets/art/buildings/turret.png"),
+	"lance_tower": preload("res://assets/art/buildings/turret.png"),
+
 	"mine": preload("res://assets/art/buildings/mine.png"),
 	"furnace": preload("res://assets/art/buildings/furnace.png"),
 	"advanced_furnace": preload("res://assets/art/buildings/advanced_furnace.png"),
@@ -30,9 +37,21 @@ const TERRAIN := {
 	"scrap": preload("res://assets/art/terrain/scrap.png"),
 	"scrap_2": preload("res://assets/art/terrain/scrap_2.png"),
 	"scorch": preload("res://assets/art/terrain/scorch.png"),
+	"gravel": preload("res://assets/art/terrain/gravel.png"),
+	"ground_scuffs": preload("res://assets/art/terrain/ground_scuffs.png"),
 }
 
 const ITEMS := {
+	"resin": preload("res://assets/art/items/ore.png"),
+	"fuel": preload("res://assets/art/items/repair.png"),
+	"bullet": preload("res://assets/art/items/bolt.png"),
+	"grenade": preload("res://assets/art/items/turret_kit.png"),
+	"lance_cell": preload("res://assets/art/items/science.png"),
+	"mg": preload("res://assets/art/items/crossbow.png"),
+	"flame": preload("res://assets/art/items/crossbow.png"),
+	"grenade_weapon": preload("res://assets/art/items/crossbow.png"),
+	"lance": preload("res://assets/art/items/crossbow.png"),
+
 	"ore": preload("res://assets/art/items/ore.png"),
 	"ingot": preload("res://assets/art/items/ingot.png"),
 	"blade": preload("res://assets/art/items/blade.png"),
@@ -74,6 +93,7 @@ const EFFECTS := {
 	"smoke": preload("res://assets/art/effects/smoke.png"),
 	"work_sparks": preload("res://assets/art/effects/work_sparks.png"),
 	"soft_shadow": preload("res://assets/art/effects/soft_shadow.png"),
+	"unit_ring": preload("res://assets/art/effects/unit_ring.png"),
 	"chevron": preload("res://assets/art/effects/chevron.png"),
 	"radar": preload("res://assets/art/effects/radar.png"),
 	"power_link": preload("res://assets/art/effects/power_link.png"),
