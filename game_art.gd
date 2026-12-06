@@ -70,4 +70,11 @@ const EFFECTS := {
 	"bolt": preload("res://assets/art/effects/bolt.png"),
 	"hit": preload("res://assets/art/effects/hit.png"),
 	"power": preload("res://assets/art/effects/power.png"),
+	"slash": preload("res://assets/art/effects/slash.png"),
+	"smoke": preload("res://assets/art/effects/smoke.png"),
+	"work_sparks": preload("res://assets/art/effects/work_sparks.png"),
+	"soft_shadow": preload("res://assets/art/effects/soft_shadow.png"),
+	"chevron": preload("res://assets/art/effects/chevron.png"),
+	"radar": preload("res://assets/art/effects/radar.png"),
+	"power_link": preload("res://assets/art/effects/power_link.png"),
 }

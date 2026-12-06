@@ -774,6 +774,8 @@ func _draw() -> void:
 		for wreck in run.remains:
 			if run.can_see(wreck.area.get_center()):
 				draw_texture_rect(Art.TERRAIN["ruin"], wreck.area.grow(-5), false, Color(1, 1, 1, wreck.left / 0.8))
+				var smoke: Rect2 = wreck.area.grow(12 + 45 * (1.0 - wreck.left / 0.8))
+				draw_texture_rect(Art.EFFECTS["smoke"], smoke, false, Color(0.76, 0.72, 0.61, wreck.left))
 		draw_minimap()
 	if mode in [Mode.BUILD, Mode.REMOVE, Mode.UPGRADE]:
 		for x in range(start.x, end.x + 1):
@@ -791,12 +793,14 @@ func _draw() -> void:
 	draw_unit(visible_player, Color("#eac881"), player_hp, max_health(), player_flash > 0, aim, player_pose)
 	if not beta_enabled:
 		draw_unit(visible_enemy, Color("#d97664"), enemy_hp, 50, enemy_flash > 0, visible_enemy.direction_to(visible_player), "monster")
+	if gathering > 0 and player_hp > 0:
+		var flicker := 0.6 + 0.4 * sin(gathering * 32)
+		draw_oriented(Art.EFFECTS["work_sparks"], visible_player + Vector2(16, 13), Vector2.ONE * 43,
+			gathering * TAU, Color(1.0, 0.77, 0.38, flicker))
 	if swing > 0.0:
 		var angle := swing_direction.angle()
-		var edge := Color("#fff1c6")
-		for side: float in [-SWING_HALF_ANGLE, SWING_HALF_ANGLE]:
-			draw_line(swing_origin, swing_origin + swing_direction.rotated(side) * swing_reach, edge, 2, true)
-		draw_arc(swing_origin, swing_reach, angle - SWING_HALF_ANGLE, angle + SWING_HALF_ANGLE, 32, edge, 3.0, true)
+		draw_oriented(Art.EFFECTS["slash"], swing_origin + swing_direction * swing_reach * 0.45,
+			Vector2(swing_reach, swing_reach * 1.55), angle, Color(1.0, 0.89, 0.63, swing / 0.17))
 
 func minimap_rect() -> Rect2:
 	var extent := MINIMAP_SIZE + 2.0 * MINIMAP_PADDING
@@ -828,14 +832,15 @@ func draw_minimap() -> void:
 		draw_rect(Rect2(Vector2(building.area.position) * pixel, Vector2(building.area.size) * pixel), Color("#9bd5ac"))
 	for unit in run.units:
 		if unit.hp > 0 and (unit.faction == "player" or (unit.faction == "monster" and run.can_see(unit.point))):
-			draw_circle(unit.point * scale_factor, 2, Color("#df796b") if unit.faction == "monster" else Color("#79cabc"))
+			var tint := Color("#ef8c7d") if unit.faction == "monster" else Color("#79dfca")
+			draw_texture_rect(Art.UI["port"], Rect2(unit.point * scale_factor - Vector2(3, 3), Vector2(6, 6)), false, tint)
 	for index in run.wave_sites:
 		if not run.cleared.has(index) and run.wave_sites[index].x >= 0:
 			var marker := Factory.center(run.wave_sites[index]) * scale_factor
 			draw_texture_rect(Art.UI["port"], Rect2(marker - Vector2(7, 7), Vector2(14, 14)), false, Color("#f09865"))
 	var view := screen_size / camera.zoom
 	draw_rect(Rect2((camera.position - view * 0.5) * scale_factor, view * scale_factor), Color("#a6ac95"), false, 1)
-	draw_circle(player * scale_factor, 3, Color("#f2e2aa"))
+	draw_texture_rect(Art.UI["target"], Rect2(player * scale_factor - Vector2(5, 5), Vector2(10, 10)), false, Color("#f2e2aa"))
 	draw_set_transform_matrix(Transform2D.IDENTITY)
 
 func draw_building(building: Factory.Building) -> void:
@@ -859,7 +864,9 @@ func draw_building(building: Factory.Building) -> void:
 			draw_rect(box, Color("#c8a0ff"), false, 3)
 		Factory.Building.State.BUILDING, Factory.Building.State.UPGRADING:
 			draw_rect(box, Color("#f1ba69"), false, 3)
-			draw_line(box.position, box.end, Color("#f1ba69"), 3)
+			var work_point := box.get_center() + box.size * 0.2 * Vector2.from_angle(building.construction_left * 5)
+			draw_oriented(Art.EFFECTS["work_sparks"], work_point, Vector2.ONE * 43,
+				building.construction_left * 2, Color("#ffd78ce6"))
 		Factory.Building.State.ACTIVE:
 			if definition.has("power"):
 				var power_tint := Color("#82e3b0") if building.powered else Color("#f08880")
@@ -892,7 +899,10 @@ func draw_ports(building: Factory.Building) -> void:
 func draw_power_grid() -> void:
 	var towers := factory.power.towers
 	for link in factory.power.links:
-		draw_line(towers[link.x].center_point(), towers[link.y].center_point(), Color("#8de0c685"), 2, true)
+		var start: Vector2 = towers[link.x].center_point()
+		var end: Vector2 = towers[link.y].center_point()
+		draw_oriented(Art.EFFECTS["power_link"], start.lerp(end, 0.5), Vector2(start.distance_to(end), 24),
+			start.angle_to_point(end), Color("#8de0c6df"))
 	var cursor := get_global_mouse_position()
 	var tower := factory.building_at(cursor)
 	if tower != null and tower.kind == "tower" and tower.is_running():
@@ -902,10 +912,7 @@ func draw_power_grid() -> void:
 		draw_arc(preview.center_point(), float(preview.data()["radius"]) * CELL, 0, TAU, 96, Color("#8de0c699"), 2, true)
 
 func draw_arrow(at: Vector2, direction: Vector2, color: Color, size: float) -> void:
-	var tip := at + direction * size
-	draw_line(at - direction * size, tip, color, 3, true)
-	draw_line(tip, at + direction.orthogonal() * size * 0.6, color, 3, true)
-	draw_line(tip, at - direction.orthogonal() * size * 0.6, color, 3, true)
+	draw_oriented(Art.EFFECTS["chevron"], at, Vector2.ONE * size * 5, direction.angle() + PI / 2, color)
 
 func draw_unit(at: Vector2, color: Color, health: int, maximum: int, flash: bool, heading: Vector2, pose: String) -> void:
 	var art: Texture2D = Art.UNITS[pose]
@@ -914,13 +921,13 @@ func draw_unit(at: Vector2, color: Color, health: int, maximum: int, flash: bool
 	if health <= 0:
 		draw_oriented(art, at, dimensions, angle + PI / 3, Color("#687470a0"))
 		return
-	draw_circle(at + Vector2(1, 5), RADIUS + 1, Color("#10181488"))
+	draw_texture_rect(Art.EFFECTS["soft_shadow"], Rect2(at - Vector2(33, 20), Vector2(66, 50)), false, Color("#101814d9"))
 	draw_oriented(art, at, dimensions, angle, Color("#ff8f83") if flash else Color.WHITE)
 	if flash:
 		draw_oriented(Art.EFFECTS["hit"], at + heading * 14, Vector2(8, 20), angle, Color("#ffe6a3"))
 	var bar := at + Vector2(-22, -32)
-	draw_rect(Rect2(bar, Vector2(44, 5)), Color("#171e1a"))
-	draw_rect(Rect2(bar, Vector2(44.0 * health / maximum, 5)), color)
+	draw_texture_rect(UiTheme.TRACK, Rect2(bar, Vector2(44, 6)), false)
+	draw_texture_rect(UiTheme.ACCENT, Rect2(bar, Vector2(44.0 * health / maximum, 6)), false, color)
 
 func draw_target(point: Vector2) -> void:
 	if mode == Mode.BUILD and not selected.is_empty():

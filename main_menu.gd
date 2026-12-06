@@ -122,8 +122,6 @@ func _draw() -> void:
 		var extent := Vector2.ONE * (330 if kind == "greenhouse" else 180)
 		draw_texture_rect(Art.BUILDINGS[kind], Rect2(at - extent * 0.5, extent), false, Color("#98ada1"))
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#08161262"))
-	var radius := minf(size.x, size.y) * 0.42
-	for ratio in [0.74, 0.9, 1.0]:
-		draw_arc(center, radius * ratio, 0, TAU, 120, Color("#31463a"), 1.5, true)
-	for axis in [Vector2.RIGHT, Vector2.DOWN, Vector2.LEFT, Vector2.UP]:
-		draw_line(center + axis * radius * 0.95, center + axis * radius * 1.07, Color("#7b7557"), 2)
+	var radius := minf(size.x, size.y) * 0.57
+	draw_texture_rect(Art.EFFECTS["radar"], Rect2(center - Vector2.ONE * radius, Vector2.ONE * radius * 2),
+		false, Color("#b9cfa867"))

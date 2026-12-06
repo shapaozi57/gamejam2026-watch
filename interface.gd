@@ -333,18 +333,24 @@ func show_dialogue(line: String) -> void:
 
 func show_technology() -> void:
 	open_panel("科技树")
+	var icons := {"military": Art.ITEMS["crossbow"], "defense": Art.BUILDINGS["turret"], "core": Art.ITEMS["health_mod"]}
 	for id: String in Catalog.TECH:
 		tech_labels[id] = label(content, "", 22)
 		var description: String = {"military": "解锁复合弩及弩矢", "defense": "解锁弩车塔", "core": "生命上限 +20%"}[id]
-		button(content, description + " · 研究", game.factory.select_research.bind(id))
+		button(content, description + " · 研究", game.factory.select_research.bind(id)).icon = icons[id]
 	refresh()
 
 func show_rewards() -> void:
 	open_panel("阶段奖励 · 三选一")
 	var row := HBoxContainer.new()
 	content.add_child(row)
+	var buff_icons := {
+		"speed": Art.ITEMS["speed_mod"], "health": Art.ITEMS["health_mod"],
+		"attack": Art.ITEMS["blade"], "industry": Art.ITEMS["engineer_mod"],
+		"gather": Art.ITEMS["gather_mod"], "defense": Art.BUILDINGS["turret"],
+	}
 	for id: String in game.run.offers:
-		button(row, game.run.REWARDS[id], game.choose_reward.bind(id))
+		button(row, game.run.REWARDS[id], game.choose_reward.bind(id)).icon = Art.ITEMS.get(id, buff_icons.get(id))
 	center_panel()
 
 func show_result(result: String) -> void:
