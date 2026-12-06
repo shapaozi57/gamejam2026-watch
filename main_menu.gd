@@ -129,6 +129,7 @@ func action(parent: Container, value: String, callback: Callable) -> Button:
 	var button := Button.new()
 	button.text = value
 	button.custom_minimum_size.y = 62
+	button.pressed.connect(BackgroundMusic.play_effect.bind("click"))
 	button.pressed.connect(callback)
 	parent.add_child(button)
 	return button

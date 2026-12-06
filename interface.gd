@@ -238,6 +238,7 @@ func button(parent: Container, caption: String, action: Callable) -> Button:
 	result.focus_mode = FOCUS_NONE
 	result.custom_minimum_size = Vector2(0, 38)
 	result.add_theme_font_size_override("font_size", 17)
+	result.pressed.connect(BackgroundMusic.play_effect.bind("click"))
 	result.pressed.connect(action)
 	parent.add_child(result)
 	return result
@@ -428,6 +429,7 @@ func refresh_pack_grid() -> void:
 			square.tooltip_text = item_tooltip(item)
 			square.gui_input.connect(pack_right_click.bind(item))
 			pack_grid.add_child(square)
+			square.pressed.connect(BackgroundMusic.play_effect.bind("click"))
 			square.pressed.connect(select_pack_item.bind(item))
 			used += 1
 			count -= current

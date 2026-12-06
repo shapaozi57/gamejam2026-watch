@@ -460,7 +460,8 @@ func world_click(point: Vector2, continuous := false) -> void:
 				visited[area.position] = true
 			var reason := factory.invalid_reason(selected, area, player, actors())
 			if reason.is_empty():
-				factory.place(selected, area, build_rotation, player, actors(), port_variant)
+				if factory.place(selected, area, build_rotation, player, actors(), port_variant) != null:
+					BackgroundMusic.play_effect("build")
 			elif not continuous:
 				show_notice(reason)
 		Mode.UPGRADE:
@@ -793,6 +794,7 @@ func attack(point: Vector2, slot := 0, feedback := true) -> void:
 				show_notice(Catalog.item_name(ammo) + "不足")
 			return
 		Factory.add(factory.backpack, ammo, -1)
+	BackgroundMusic.play_effect("weapon")
 	var direction := player.direction_to(point)
 	player_attack_pose = 0.17
 	swing_direction = aim if direction.is_zero_approx() else direction

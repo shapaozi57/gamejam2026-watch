@@ -39,11 +39,12 @@
 
 ## 第三方素材与组件
 
-以图像与音频的原始素材文件计，78 个文件中有 71 个来自 Kenney，约占 91%。其余为五张队伍原创立绘、两首 AI 配乐。立绘的衍生遮罩按对应原图计。仓库初次提交日期为 2026 年 11 月 29 日，现有记录可追溯到该日期。
+以图像与音频的原始素材文件计，81 个文件中有 74 个来自 Kenney，约占 91%。其余为五张队伍原创立绘、两首 AI 配乐。立绘的衍生遮罩按对应原图计。仓库初次提交日期为 2026 年 11 月 29 日，现有记录可追溯到该日期。
 
 | 素材或组件 | 作者与来源 | 许可证或授权依据 | 使用位置 |
 | --- | --- | --- | --- |
 | Kenney 图像与粒子 | [Kenney 素材清单](assets/art/README.md) | [CC0 1.0 授权文本](assets/art/licenses/) | 地图、建筑、角色、物品、UI、特效，部分在游戏中着色或缩放 |
+| Kenney 音效 | [Interface Sounds](https://kenney.nl/assets/interface-sounds)、[Impact Sounds](https://kenney.nl/assets/impact-sounds)、[Sci-fi Sounds](https://kenney.nl/assets/sci-fi-sounds) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | 按钮点击、建筑放置、武器攻击 |
 | Godot Engine 4.7.2 | [Godot Engine](https://godotengine.org/) | [MIT](LICENSES/Godot-LICENSE.txt) 与 [引擎第三方声明](LICENSES/Godot-COPYRIGHT.txt) | Windows 运行时 |
 | Godot 内置字体与回退资源 | [Godot 4.7.2 上游版权清单](https://github.com/godotengine/godot/blob/4.7.2-stable/COPYRIGHT.txt) | [各字体版权和许可全文](LICENSES/Godot-COPYRIGHT.txt) | 引擎默认与回退字体 |
 | 系统字体 | Windows 本机字体，另可回退到已安装的 Noto Sans CJK SC | 系统安装与使用许可 | UI 通过 SystemFont 读取已安装字体 |
